@@ -4,10 +4,7 @@ import { useEffect, useState } from "react";
 import { formatStoredWhatsAppNumber } from "@/lib/whatsapp-number";
 import { useRouter } from "next/navigation";
 import ShopQrCard from "../ShopQrCard";
-import type {
-  WhatsAppAssistantConfig as WaConfigType,
-  WhatsAppDiagnosticAlert,
-} from "@/lib/whatsapp-config";
+import type { WhatsAppAssistantConfig as WaConfigType } from "@/lib/whatsapp-config";
 import type { SubsystemCheck } from "@/app/api/whatsapp/diagnostics/route";
 import { usePublicLang } from "@/components/PublicLanguageProvider";
 import Glyph from "@/components/Glyph";
@@ -75,9 +72,7 @@ export default function WhatsAppAssistantConfig({
 
   // Live Diagnostic & Alert System State
   const [diagChecks, setDiagChecks] = useState<SubsystemCheck[]>([]);
-  const [diagAlerts, setDiagAlerts] = useState<WhatsAppDiagnosticAlert[]>(
-    initialConfig.diagnostics || [],
-  );
+
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<{
     metaApi?: { ok: boolean; status: string; displayPhone?: string; verifiedName?: string; error?: string; fixHint?: string };
@@ -90,7 +85,6 @@ export default function WhatsAppAssistantConfig({
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data.checks)) setDiagChecks(data.checks);
-      if (Array.isArray(data.diagnostics)) setDiagAlerts(data.diagnostics);
     } catch {
       // ignore
     }
@@ -125,20 +119,6 @@ export default function WhatsAppAssistantConfig({
       // ignore
     } finally {
       setProbing(false);
-    }
-  }
-
-  async function handleClearAlerts() {
-    try {
-      await fetch("/api/whatsapp/diagnostics", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "clear" }),
-      });
-      setDiagAlerts([]);
-      await loadDiagnostics();
-    } catch {
-      // ignore
     }
   }
 
@@ -279,15 +259,6 @@ export default function WhatsAppAssistantConfig({
                 ? tr("Vérification en cours…", "Testing…")
                 : tr("Lancer le test complet", "Run the full diagnostic")}
             </button>
-            {diagAlerts.length > 0 && (
-              <button
-                type="button"
-                onClick={handleClearAlerts}
-                className="btn-ghost text-xs py-1.5 px-2.5 border border-arctic-300"
-              >
-                {tr("Effacer les alertes", "Clear alerts")}
-              </button>
-            )}
           </div>
         </div>
 
@@ -382,51 +353,6 @@ export default function WhatsAppAssistantConfig({
           </div>
         )}
 
-        {/* Alertes récentes capturées lors des appels Webhook / Envoi / Gemini */}
-        {diagAlerts.filter((a) => a.severity !== "ok").length > 0 && (
-          <div className="space-y-2 pt-1">
-            <div className="text-xs font-bold text-aurora-error-text uppercase tracking-wider">
-              {tr("Dernières erreurs du webhook et de l'envoi automatique", "Latest webhook and auto-reply errors")}
-            </div>
-            <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-              {diagAlerts
-                .filter((a) => a.severity !== "ok")
-                .slice(0, 6)
-                .map((alert) => (
-                  <div
-                    key={alert.id}
-                    className={`rounded-lg border p-3 text-xs space-y-1 ${
-                      alert.severity === "error"
-                        ? "border-aurora-error/45 bg-aurora-error-bg text-aurora-error-text"
-                        : "border-aurora-warning/45 bg-aurora-warning-bg text-aurora-warning-text"
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
-                      <span>
-                        [{alert.stage.toUpperCase()}]{" "}
-                        {tr(alert.title, alert.titleEn || alert.title)}
-                      </span>
-                      <span className="text-[11px] font-normal opacity-75">
-                        {new Date(alert.at).toLocaleString(tr("fr-FR", "en-US"))}
-                        {alert.contact ? ` • ${tr("Client", "Customer")} : ${alert.contact}` : ""}
-                      </span>
-                    </div>
-                    <p>{tr(alert.message, alert.messageEn || alert.message)}</p>
-                    {alert.details && (
-                      <pre className="whitespace-pre-wrap rounded bg-black/5 p-1.5 font-mono text-[10px] opacity-85">
-                        {alert.details}
-                      </pre>
-                    )}
-                    {alert.fixHint && (
-                      <p className="rounded bg-white/90 p-2 text-[11px] font-medium text-arctic-900 border border-black/10">
-                        <strong>{tr("Solution :", "Fix:")}</strong> {tr(alert.fixHint, alert.fixHintEn || alert.fixHint)}
-                      </p>
-                    )}
-                  </div>
-                ))}
-            </div>
-          </div>
-        )}
       </div>
 
       {/* 1. QR Codes de l'Assistant IA (Boutique + WhatsApp) */}
