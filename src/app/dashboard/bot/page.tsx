@@ -16,11 +16,12 @@ export default async function BotPage() {
   const locale = await getDashboardLocale(vendor.language);
   const tr = <T = string,>(frVal: T, enVal: T): T => trServer(locale, frVal, enVal);
   const outbound = await prisma.whatsAppMessage.findMany({
-    where: { vendorId: vendor.id, direction: "OUT" },
+    where: { vendorId: vendor.id },
     orderBy: { createdAt: "desc" },
     take: 100,
     select: {
       id: true,
+      direction: true,
       contact: true,
       body: true,
       status: true,
@@ -76,10 +77,10 @@ export default async function BotPage() {
           href={`/c/${vendor.shopSlug}?assistant=open`}
           target="_blank"
           rel="noreferrer"
-          className="btn-primary text-xs gap-1.5"
+          className="btn-primary btn-sm gap-1.5"
         >
-          <span>✨</span>{" "}
-          {tr("Voir l'Assistant sur ma boutique ↗", "View Assistant on my shop ↗")}
+          <Glyph name="sparkle" size={18} />{" "}
+          {tr("Voir l'Assistant sur ma boutique", "View Assistant on my shop")}
         </a>
       </div>
 
@@ -88,8 +89,8 @@ export default async function BotPage() {
           className={
             "mr-2 inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold " +
             (cloudLive
-              ? "bg-emerald-100 text-emerald-800"
-              : "bg-amber-100 text-amber-800")
+              ? "bg-arctic-200/70 text-signal-text"
+              : "bg-aurora-warning-bg text-aurora-warning-text")
           }
         >
           ●{" "}
@@ -101,7 +102,7 @@ export default async function BotPage() {
           className={
             "mr-2 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold " +
             (llmActive
-              ? "bg-sky-100 text-sky-800"
+              ? "bg-arctic-200/70 text-arctic-800"
               : "bg-arctic-200/65 text-arctic-700")
           }
         >
@@ -139,7 +140,7 @@ export default async function BotPage() {
       {/* Console en direct WhatsApp Cloud API & Assistant IA */}
       <div>
         <h2 className="text-base font-bold text-arctic-900 mb-2">
-          💬{" "}
+          <Glyph name="chat" size={14} />{" "}
           {tr(
             "Console Live WhatsApp Cloud API & Assistant IA Gemini",
             "Live WhatsApp Cloud API & Gemini AI Console",

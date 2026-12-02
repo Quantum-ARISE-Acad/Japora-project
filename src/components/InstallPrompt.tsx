@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { usePublicLang } from "@/components/PublicLanguageProvider";
+import Glyph from "@/components/Glyph";
 
 /**
  * PWA install prompt. Three flavours:
@@ -122,7 +123,7 @@ export default function InstallPrompt() {
   return (
     <div className="fixed inset-x-0 bottom-0 z-40 px-3 pb-3 sm:left-auto sm:right-3 sm:w-96 sm:px-0">
       <div className="card flex items-start gap-3 border-brand/20 bg-white p-3 shadow-lg">
-        <div className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-brand font-black text-white">
+        <div className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-gold-fill font-black text-white">
           S
         </div>
         <div className="min-w-0 flex-1">
@@ -130,24 +131,24 @@ export default function InstallPrompt() {
             {tr("Ajoutez Japora à votre écran d'accueil", "Add Japora to your home screen")}
           </div>
           {variant === "chromium" ? (
-            <p className="mt-0.5 text-xs text-arctic-500">
+            <p className="mt-0.5 text-xs text-arctic-600">
               {tr("Ouverture plus rapide, fonctionne sans WiFi, sans passer par une boutique d'applications.", "Faster opens, works without WiFi, and no app-store install.")}
             </p>
           ) : (
-            <p className="mt-0.5 text-xs text-arctic-500">
+            <p className="mt-0.5 text-xs text-arctic-600">
               {tr("Touchez l'icône", "Tap the")} <span className="font-semibold">{tr("Partager", "Share")}</span> {tr(", puis", "icon, then")}{" "}
               <span className="font-semibold">{tr("Sur l'écran d'accueil", "Add to Home Screen")}</span>.
             </p>
           )}
           <div className="mt-2 flex items-center gap-2">
             {variant === "chromium" && (
-              <button onClick={install} className="btn-primary !py-1 text-xs">
+              <button onClick={install} className="btn-primary btn-sm">
                 {tr("Installer", "Install")}
               </button>
             )}
             <button
               onClick={dismiss}
-              className="rounded-md px-2 py-1 text-xs font-medium text-arctic-500 hover:bg-arctic-100"
+              className="rounded-shape-sm px-2 py-1 text-xs font-medium text-arctic-600 hover:bg-arctic-100"
             >
               {tr("Plus tard", "Not now")}
             </button>
@@ -158,7 +159,7 @@ export default function InstallPrompt() {
           aria-label={tr("Fermer", "Dismiss")}
           className="grid h-6 w-6 place-items-center rounded text-arctic-400 hover:bg-arctic-100 hover:text-arctic-700"
         >
-          ✕
+          <Glyph name="close" size={16} />
         </button>
       </div>
     </div>

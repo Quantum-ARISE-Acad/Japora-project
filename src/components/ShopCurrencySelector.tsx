@@ -7,6 +7,7 @@ import {
   SUPPORTED_CURRENCIES,
 } from "@/lib/currency";
 import { usePublicLang } from "@/components/PublicLanguageProvider";
+import Glyph from "@/components/Glyph";
 
 export default function ShopCurrencySelector({
   selectedCurrency,
@@ -40,18 +41,17 @@ export default function ShopCurrencySelector({
       <button
         type="button"
         onClick={() => setOpen(!open)}
-        className="btn-ghost gap-1.5 px-3 py-1.5 text-xs font-semibold"
+        className="btn-ghost btn-sm font-semibold"
         title={tr("Changer la devise d’affichage des prix", "Change the price display currency")}
         aria-label={tr("Sélectionner une devise", "Select a currency")}
       >
-        <span>{current.flag}</span>
-        <span>{current.code}</span>
-        <span className="text-[10px] opacity-60">▾</span>
+        <span className="a-num tracking-[0.06em]">{current.code}</span>
+        <Glyph name="chevron-down" size={12} className="text-arctic-600" />
       </button>
 
       {open && (
         <div className="absolute right-0 top-full mt-2 z-50 w-56 rounded-shape-xl border border-arctic-400/40 bg-white/95 p-1.5 shadow-xl backdrop-blur-md a-scale-in dark:bg-arctic-900/95">
-          <div className="flex items-center justify-between px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-wider text-arctic-500 border-b border-arctic-200/50 dark:border-arctic-800">
+          <div className="flex items-center justify-between px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-wider text-arctic-600 border-b border-arctic-200/50 dark:border-arctic-800">
             <span>{tr("Devise d’affichage", "Display currency")}</span>
             <span className="text-[10px] lowercase text-arctic-400">{tr("conversion auto", "auto-converted")}</span>
           </div>
@@ -74,14 +74,11 @@ export default function ShopCurrencySelector({
                       : "text-arctic-700 hover:bg-arctic-100/80 dark:text-arctic-300 dark:hover:bg-arctic-800/80"
                   }`}
                 >
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm">{curr.flag}</span>
-                    <div className="text-left">
-                      <span className="font-semibold">{curr.code}</span>
-                      <span className="ml-1 text-arctic-500 text-[11px]">
-                        ({curr.symbol})
-                      </span>
-                    </div>
+                  <div className="min-w-0 text-left">
+                    <span className="a-num font-semibold tracking-[0.06em]">{curr.code}</span>
+                    {curr.symbol !== curr.code && (
+                      <span className="ml-1.5 text-[11px] text-arctic-600">{curr.symbol}</span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1">
                     {isBase && (
@@ -89,7 +86,7 @@ export default function ShopCurrencySelector({
                         {tr("Boutique", "Shop currency")}
                       </span>
                     )}
-                    {isSelected && <span className="text-brand font-bold">✓</span>}
+                    {isSelected && <Glyph name="check" size={14} className="text-brand-dark" />}
                   </div>
                 </button>
               );

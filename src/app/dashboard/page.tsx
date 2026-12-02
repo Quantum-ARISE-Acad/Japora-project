@@ -13,12 +13,15 @@ import { emailMode } from "@/lib/email";
 import { isStoreSetupComplete } from "@/lib/onboarding";
 import StoreSetupCard from "./StoreSetupCard";
 import VendorReviewsManager from "@/components/VendorReviewsManager";
+import { parseWhatsAppAssistantConfig } from "@/lib/whatsapp-config";
+import { isLiveMode } from "@/lib/whatsapp";
 
 export default async function OverviewPage() {
   const vendor = await requireVendor();
   const cookieStore = await cookies();
   const locale = cookieStore.get("japora-lang")?.value === "en" ? "en" : "fr";
   const t = (fr: string, en: string) => (locale === "fr" ? fr : en);
+  const tr = t;
 
   const [productCount, lowStock, orders, receivablesOpenCents, customerCount, followerCount, hustle, reviewAgg, recentReviews] =
     await Promise.all([
@@ -131,6 +134,10 @@ export default async function OverviewPage() {
   const shareText = `Bonjour ! Découvrez les nouveautés de ${vendor.shopName} sur notre boutique en ligne :\n\nhttps://japora.app/c/${vendor.shopSlug}`;
   const whatsappStatusShareUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(shareText)}`;
 
+  const waCfg = parseWhatsAppAssistantConfig(vendor.uiPrefs);
+  const waLive = isLiveMode(vendor);
+  const latestWaError = (waCfg.diagnostics || []).find((d) => d.severity !== "ok") || null;
+
   return (
     <div className="space-y-7 a-fade-in">
       {/* No email service connected in production: don't ask sellers to verify an address nobody can mail. */}
@@ -138,6 +145,56 @@ export default async function OverviewPage() {
         email={vendor.email}
         verified={Boolean(vendor.emailVerifiedAt) || (emailMode() === "stub" && process.env.NODE_ENV === "production")}
       />
+
+      {/* Alerte de diagnostic WhatsApp Cloud API / IA Gemini en haut du Dashboard */}
+      {latestWaError ? (
+        <div
+          className={`rounded-shape-lg border-2 p-4 ${
+            latestWaError.severity === "error"
+              ? "border-aurora-error/45 bg-aurora-error-bg text-aurora-error-text"
+              : "border-aurora-warning/45 bg-aurora-warning-bg text-aurora-warning-text"
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1 max-w-3xl">
+              <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-aurora-error-text">
+                <span>
+                  {tr(
+                    `Diagnostic Assistant WhatsApp / IA (${latestWaError.stage.toUpperCase()})`,
+                    `WhatsApp / AI Assistant Diagnostic (${latestWaError.stage.toUpperCase()})`,
+                  )}
+                </span>
+              </div>
+              <div className="text-sm font-bold">{tr(latestWaError.title, latestWaError.titleEn || latestWaError.title)}</div>
+              <p className="text-xs leading-relaxed opacity-90">{tr(latestWaError.message, latestWaError.messageEn || latestWaError.message)}</p>
+              {latestWaError.fixHint && (
+                <p className="mt-1 rounded bg-white/85 p-2 text-xs text-arctic-900 border border-black/10">
+                  <strong>{tr("Solution :", "Fix:")}</strong> {tr(latestWaError.fixHint, latestWaError.fixHintEn || latestWaError.fixHint)}
+                </p>
+              )}
+            </div>
+            <Link
+              href="/dashboard/bot"
+              className="btn-primary text-xs shrink-0"
+            >
+              {tr("Ouvrir le diagnostic WhatsApp", "Open WhatsApp diagnostics")}
+            </Link>
+          </div>
+        </div>
+      ) : !waLive ? (
+        <div className="rounded-shape-lg border border-aurora-warning/35/80 bg-aurora-warning-bg/90 px-4 py-3 text-aurora-warning-text flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs sm:text-sm">
+            <strong>{tr("Assistant WhatsApp en mode Simulation (Stub) :", "WhatsApp Assistant in Simulation (Stub) mode:")}</strong>{" "}
+            {tr(
+              "Renseignez ou transférez votre Phone Number ID et Access Token Meta sur cette boutique pour que la réponse automatique parte sur WhatsApp.",
+              "Enter or transfer your Meta Phone Number ID and Access Token on this store so automatic replies are sent on WhatsApp.",
+            )}
+          </div>
+          <Link href="/dashboard/bot" className="inline-flex min-h-6 shrink-0 items-center text-xs font-bold underline hover:no-underline">
+            {tr("Configurer l'Assistant WhatsApp", "Configure WhatsApp Assistant")}
+          </Link>
+        </div>
+      ) : null}
 
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -151,7 +208,7 @@ export default async function OverviewPage() {
             href={whatsappStatusShareUrl}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-2 rounded-shape-md bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
+            className="inline-flex items-center gap-2 rounded-shape-md bg-signal-fill px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-signal-fill-hover"
           >
             <Glyph name="chat" size={14} /> {t("Partager sur le statut WhatsApp", "Share on WhatsApp Status")}
           </a>
@@ -171,9 +228,9 @@ export default async function OverviewPage() {
 
       {/* Unconfirmed orders alert */}
       {unconfirmedOlderThan24h > 0 && (
-        <div className="flex items-center justify-between rounded-shape-md border border-amber-300/80 bg-amber-50 px-4 py-3 text-amber-900">
+        <div className="flex items-center justify-between rounded-shape-md border border-aurora-warning/35 bg-aurora-warning-bg px-4 py-3 text-aurora-warning-text">
           <div className="flex items-center gap-2 text-sm">
-            <span className="text-base">⚠️</span>
+            <Glyph name="alert" size={17} className="shrink-0 text-aurora-warning-text" />
             <span>
               <strong>{unconfirmedOlderThan24h}</strong>{" "}
               {locale === "fr"
@@ -200,13 +257,13 @@ export default async function OverviewPage() {
       </section>
 
       {/* KPI Stats Grid */}
-      <section className="grid grid-cols-2 gap-3 lg:grid-cols-3">
-        {stats.map((s, i) => (
+      <section className="grid grid-cols-2 gap-3 lg:grid-cols-3" data-reveal-group>
+        {stats.map((s) => (
           <Link
             key={s.label}
             href={s.href}
-            className="glass glass-edge a-hover-lift group flex min-w-0 flex-col gap-1.5 rounded-shape-lg p-5"
-            style={{ animationDelay: `${i * 30}ms` }}
+            data-reveal="up"
+            className="glass glass-edge lift group flex min-w-0 flex-col gap-1.5 rounded-shape-lg p-5"
           >
             <div className="a-eyebrow">{s.label}</div>
             <div
@@ -230,16 +287,20 @@ export default async function OverviewPage() {
               </span>
               {growthPct !== 0 && (
                 <span
-                  className={`text-xs font-semibold ${
-                    growthPct > 0 ? "text-emerald-600" : "text-red-500"
-                  }`}
+                  className="a-num text-xs font-semibold"
+                  style={{
+                    color:
+                      growthPct > 0
+                        ? "var(--aurora-success-text)"
+                        : "var(--aurora-error-text)",
+                  }}
                 >
                   {growthPct > 0 ? `+${growthPct}%` : `${growthPct}%`} {t("vs hier", "vs yesterday")}
                 </span>
               )}
             </div>
           </div>
-          <span className="text-xs text-arctic-500">{t("Commandes payées et livrées", "Paid and delivered orders")}</span>
+          <span className="text-xs text-arctic-600">{t("Commandes payées et livrées", "Paid and delivered orders")}</span>
         </div>
 
         {/* CSS Bar Chart */}
@@ -250,13 +311,19 @@ export default async function OverviewPage() {
               <div key={idx} className="flex flex-col items-center gap-1.5 h-full justify-end group">
                 <div className="relative flex flex-col items-center w-full">
                   {day.rev > 0 && (
-                    <span className="absolute -top-6 text-[10px] font-mono text-arctic-700 opacity-0 group-hover:opacity-100 transition">
+                    <span
+                      className={`a-num absolute -top-6 whitespace-nowrap text-[10px] text-arctic-700 transition-opacity duration-short ${
+                        idx === 6
+                          ? "opacity-100"
+                          : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                      }`}
+                    >
                       {formatMoney(day.rev, vendor.currency)}
                     </span>
                   )}
                   <div
-                    className={`w-full max-w-[32px] rounded-t-sm transition-all duration-medium ${
-                      idx === 6 ? "bg-emerald-600" : "bg-arctic-300/70 hover:bg-arctic-400"
+                    className={`w-full max-w-[32px] rounded-t-shape-xs transition-all duration-medium ${
+                      idx === 6 ? "bg-brand" : "bg-arctic-300/70 hover:bg-arctic-400"
                     }`}
                     style={{ height: `${heightPct}%` }}
                   />
@@ -266,6 +333,12 @@ export default async function OverviewPage() {
             );
           })}
         </div>
+        {/* The bars carry the shape; a screen reader needs the numbers. */}
+        <p className="sr-only">
+          {last7Days
+            .map((d) => `${d.date}: ${formatMoney(d.rev, vendor.currency)}`)
+            .join(", ")}
+        </p>
       </section>
 
       {/* Customer Feedback / Recent Reviews */}
@@ -277,7 +350,7 @@ export default async function OverviewPage() {
                 {t("Avis clients récents", "Recent customer reviews")}
               </h2>
               {avgShopRating !== null && (
-                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">
+                <span className="rounded-full bg-aurora-warning-bg px-2 py-0.5 text-xs font-semibold text-aurora-warning-text">
                   ★ {avgShopRating} ({totalReviewCount})
                 </span>
               )}
@@ -291,9 +364,9 @@ export default async function OverviewPage() {
           </div>
           <Link
             href="/dashboard/products?reviews=1"
-            className="text-xs font-semibold text-brand-dark hover:underline"
+            className="inline-flex min-h-6 items-center text-xs font-semibold text-brand-dark hover:underline"
           >
-            {t("Gérer tous les avis →", "Manage all reviews →")}
+            {t("Gérer tous les avis", "Manage all reviews")}
           </Link>
         </div>
 
@@ -311,9 +384,36 @@ export default async function OverviewPage() {
             <Glyph name="moon" size={13} className="text-brand-dark" /> {t("Envoyé à 18 h", "Sent at 6 PM")}
           </span>
         </div>
-        <pre className="mt-3 whitespace-pre-wrap rounded-shape-md border border-arctic-400/30 bg-arctic-200/35 p-4 a-body-sm text-arctic-800 backdrop-blur-glass-thin">
-{hustlePreviewLines.join("\n")}
-        </pre>
+        {/* This is the message that goes out tonight, so show it as a message.
+            A <pre> rendered it as a terminal block, asterisks and all, to a
+            market vendor who has never seen one. */}
+        <div className="mt-3 max-w-md rounded-shape-md rounded-tl-shape-xs border border-arctic-400/30 bg-arctic-200/35 p-4 backdrop-blur-glass-thin">
+          {hustlePreviewLines
+            .filter((line) => line.trim() !== "")
+            .map((line, i) => {
+              const clean = line.replace(/\*/g, "").trim();
+              const bullet = clean.startsWith("•");
+              if (i === 0) {
+                return (
+                  <p key={line} className="a-title-md text-arctic-900">
+                    {clean}
+                  </p>
+                );
+              }
+              return (
+                <p
+                  key={line}
+                  className={
+                    bullet
+                      ? "a-body-sm mt-0.5 pl-3 text-arctic-700"
+                      : "a-body-sm mt-1.5 text-arctic-800"
+                  }
+                >
+                  {clean}
+                </p>
+              );
+            })}
+        </div>
       </section>
 
       <NotifyFollowers followerCount={followerCount} />
@@ -321,7 +421,7 @@ export default async function OverviewPage() {
       <section className="grid gap-3 sm:grid-cols-2">
         <Link
           href="/dashboard/products"
-          className="glass glass-edge a-hover-lift flex items-center justify-between rounded-shape-lg p-5"
+          className="glass glass-edge lift flex items-center justify-between rounded-shape-lg p-5"
         >
           <div>
             <div className="a-title-md text-arctic-900">{t("Ajouter un produit", "Add a product")}</div>
@@ -331,7 +431,7 @@ export default async function OverviewPage() {
         </Link>
         <Link
           href="/dashboard/orders"
-          className="glass glass-edge a-hover-lift flex items-center justify-between rounded-shape-lg p-5"
+          className="glass glass-edge lift flex items-center justify-between rounded-shape-lg p-5"
         >
           <div>
             <div className="a-title-md text-arctic-900">{t("Gérer les commandes", "Manage orders")}</div>
@@ -342,8 +442,8 @@ export default async function OverviewPage() {
       </section>
 
       {lowStock > 0 && (
-        <div className="inline-flex w-full items-center gap-2 rounded-shape-md border border-amber-300/60 bg-amber-50/85 px-4 py-3 a-body-md text-amber-900 backdrop-blur-glass-thin">
-          <Glyph name="alert" size={17} className="shrink-0 text-amber-700" />
+        <div className="inline-flex w-full items-center gap-2 rounded-shape-md border border-aurora-warning/35 bg-aurora-warning-bg/85 px-4 py-3 a-body-md text-aurora-warning-text backdrop-blur-glass-thin">
+          <Glyph name="alert" size={17} className="shrink-0 text-aurora-warning-text" />
           <span>
           {locale === "fr"
             ? `${lowStock} produit${lowStock > 1 ? "s sont" : " est"} en stock faible (3 ou moins). `

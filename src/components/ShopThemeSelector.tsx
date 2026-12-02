@@ -2,22 +2,22 @@
 
 import { useEffect, useState, useRef } from "react";
 import { usePublicLang } from "@/components/PublicLanguageProvider";
+import Glyph from "@/components/Glyph";
 
 export type ShopThemeId = "arctic" | "sunset" | "emerald" | "midnight" | "indigo";
 
 export interface ShopTheme {
   id: ShopThemeId;
   name: string;
-  icon: string;
   badge: string;
 }
 
 export const SHOP_THEMES: ShopTheme[] = [
-  { id: "arctic", name: "Arctic Glass", icon: "❄️", badge: "Défaut" },
-  { id: "sunset", name: "Sunset Terracotta", icon: "🌅", badge: "Chaleur" },
-  { id: "emerald", name: "Emerald Market", icon: "🌿", badge: "Nature" },
-  { id: "midnight", name: "Midnight Luxe", icon: "🌌", badge: "Sombre" },
-  { id: "indigo", name: "Royal Indigo", icon: "👑", badge: "Élégant" },
+  { id: "arctic", name: "Arctic Glass", badge: "Défaut" },
+  { id: "sunset", name: "Sunset Terracotta", badge: "Chaleur" },
+  { id: "emerald", name: "Emerald Market", badge: "Nature" },
+  { id: "midnight", name: "Midnight Luxe", badge: "Sombre" },
+  { id: "indigo", name: "Royal Indigo", badge: "Élégant" },
 ];
 
 export default function ShopThemeSelector({
@@ -67,18 +67,17 @@ export default function ShopThemeSelector({
       <button
         type="button"
         onClick={() => setOpen(!open)}
-        className="btn-ghost gap-1.5 px-3 py-1.5 text-xs font-semibold"
+        className="btn-ghost btn-sm font-semibold"
         title={tr("Personnaliser le thème visuel de la boutique", "Customise the shop's visual theme")}
         aria-label={tr("Changer le thème de la boutique", "Change the shop theme")}
       >
-        <span>{active.icon}</span>
         <span className="hidden sm:inline">{active.name}</span>
-        <span className="text-[10px] opacity-60">▾</span>
+        <Glyph name="chevron-down" size={12} className="text-arctic-600" />
       </button>
 
       {open && (
         <div className="absolute right-0 top-full mt-2 z-50 w-52 rounded-shape-xl border border-arctic-400/40 bg-white/95 p-1.5 shadow-xl backdrop-blur-md a-scale-in dark:bg-arctic-900/95">
-          <div className="px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-wider text-arctic-500 border-b border-arctic-200/50 dark:border-arctic-800">
+          <div className="px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-wider text-arctic-600 border-b border-arctic-200/50 dark:border-arctic-800">
             {tr("Thème de la boutique", "Shop theme")}
           </div>
           <div className="mt-1 space-y-0.5">
@@ -96,10 +95,9 @@ export default function ShopThemeSelector({
                   }`}
                 >
                   <div className="flex items-center gap-2">
-                    <span className="text-sm">{theme.icon}</span>
                     <span>{theme.name}</span>
                   </div>
-                  {isSelected && <span className="text-brand font-bold">✓</span>}
+                  {isSelected && <Glyph name="check" size={14} className="text-brand-dark" />}
                 </button>
               );
             })}

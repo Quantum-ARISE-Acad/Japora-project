@@ -6,6 +6,7 @@ import { formatMoney, waMeLink, digitsOnly } from "@/lib/utils";
 import { AuroraIsoscout } from "@/components/aurora";
 import { isCustomerInactiveFor30Days, isCustomerVip } from "@/lib/customer-segments";
 import { usePublicLang } from "@/components/PublicLanguageProvider";
+import Glyph from "@/components/Glyph";
 
 type Row = {
   id: string;
@@ -181,10 +182,10 @@ export default function CustomersClient({
           <button
             type="button"
             onClick={exportCSV}
-            className="btn-ghost gap-1.5 text-xs font-semibold"
+            className="btn-ghost btn-sm font-semibold"
             title={tr("Exporter la liste des clients en CSV", "Export customers as CSV")}
           >
-            📥 {tr("Exporter CSV", "Export CSV")}
+            <Glyph name="import" size={14} /> {tr("Exporter CSV", "Export CSV")}
           </button>
         </div>
       </div>
@@ -194,16 +195,17 @@ export default function CustomersClient({
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          aria-label={tr("Rechercher un client", "Search customers")}
           placeholder={tr("Rechercher un nom, téléphone ou e-mail…", "Search name, phone, or email…")}
           className="input min-w-[220px] flex-1 text-sm"
         />
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 rounded-full bg-arctic-100 p-0.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto rounded-full bg-arctic-100 p-0.5">
             <button
               type="button"
               onClick={() => setSegmentFilter("all")}
-              className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+              className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold transition ${
                 segmentFilter === "all" ? "bg-arctic-800 text-white" : "customers-filter-inactive text-arctic-700 hover:text-arctic-900"
               }`}
             >
@@ -212,17 +214,17 @@ export default function CustomersClient({
             <button
               type="button"
               onClick={() => setSegmentFilter("vip")}
-              className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
-                segmentFilter === "vip" ? "bg-amber-600 text-white" : "customers-filter-inactive text-arctic-700 hover:text-arctic-900"
+              className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold transition ${
+                segmentFilter === "vip" ? "bg-aurora-warning text-white" : "customers-filter-inactive text-arctic-700 hover:text-arctic-900"
               }`}
             >
-              ⭐ VIP (≥3 {tr("cmd", "orders")})
+              <Glyph name="star" size={14} /> {tr("VIP (3 commandes et plus)", "VIP (3 orders or more)")}
             </button>
             <button
               type="button"
               onClick={() => setSegmentFilter("recent")}
-              className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
-                segmentFilter === "recent" ? "bg-emerald-600 text-white" : "customers-filter-inactive text-arctic-700 hover:text-arctic-900"
+              className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold transition ${
+                segmentFilter === "recent" ? "bg-signal-fill text-white" : "customers-filter-inactive text-arctic-700 hover:text-arctic-900"
               }`}
             >
               {tr("Récents (30 j)", "Recent (30d)")}
@@ -230,7 +232,7 @@ export default function CustomersClient({
             <button
               type="button"
               onClick={() => setSegmentFilter("inactive")}
-              className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+              className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold transition ${
                 segmentFilter === "inactive" ? "bg-rose-600 text-white" : "customers-filter-inactive text-arctic-700 hover:text-arctic-900"
               }`}
             >
@@ -290,12 +292,12 @@ export default function CustomersClient({
                         target="_blank"
                         rel="noreferrer"
                         onClick={(e) => e.stopPropagation()}
-                        className="text-brand-dark hover:underline"
+                        className="inline-flex min-h-6 items-center text-brand-dark hover:underline"
                       >
                         {r.phone}
                       </a>
                     ) : (
-                      <span className="text-arctic-500">—</span>
+                      <span className="text-arctic-600">—</span>
                     )}
                   </td>
                   <td className="px-4 py-3 text-right tabular-nums">{r.orderCount}</td>
@@ -327,10 +329,10 @@ export default function CustomersClient({
               </div>
               <button
                 onClick={() => setSelected(null)}
-                className="text-arctic-500 hover:text-arctic-800"
+                className="text-arctic-600 hover:text-arctic-800"
                 aria-label={tr("Fermer", "Close")}
               >
-                ✕
+                <Glyph name="close" size={16} />
               </button>
             </div>
 
@@ -369,7 +371,7 @@ export default function CustomersClient({
                   )}
                   target="_blank"
                   rel="noreferrer"
-                  className="flex-1 rounded-lg bg-brand px-3 py-2 text-center text-sm font-semibold text-white hover:bg-brand-dark"
+                  className="flex-1 rounded-lg bg-gold-fill px-3 py-2 text-center text-sm font-semibold text-white hover:bg-gold-fill"
                 >
                   {tr("Envoyer un WhatsApp", "Send WhatsApp")}
                 </a>
@@ -407,7 +409,7 @@ export default function CustomersClient({
                 {tr("Commandes récentes", "Recent orders")}
               </h3>
               {recent.length === 0 ? (
-                <p className="mt-2 text-sm text-arctic-500">{tr("Aucune commande associée pour le moment.", "No orders linked yet.")}</p>
+                <p className="mt-2 text-sm text-arctic-600">{tr("Aucune commande associée pour le moment.", "No orders linked yet.")}</p>
               ) : (
                 <ul className="mt-2 space-y-1.5 text-sm">
                   {recent.map((o) => (

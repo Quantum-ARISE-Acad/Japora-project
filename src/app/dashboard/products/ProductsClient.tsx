@@ -8,6 +8,7 @@ import AssetDownloads from "./AssetDownloads";
 import { AuroraIsoscout } from "@/components/aurora";
 import ProductPlaceholder from "@/components/ProductPlaceholder";
 import { usePublicLang } from "@/components/PublicLanguageProvider";
+import Glyph from "@/components/Glyph";
 import VendorReviewsManager, { type VendorReviewItem } from "@/components/VendorReviewsManager";
 
 type Product = {
@@ -362,7 +363,7 @@ export default function ProductsClient({
             onClick={() => openProductReviews("")}
             className="btn-ghost text-xs font-semibold inline-flex items-center gap-1.5"
           >
-            <span className="text-amber-500">★</span>
+            <Glyph name="star-filled" size={12} className="text-aurora-warning-text" />
             <span>
               {overallAvg !== null
                 ? `${overallAvg} · ${totalReviews} ${tr("avis", totalReviews === 1 ? "review" : "reviews")}`
@@ -370,7 +371,7 @@ export default function ProductsClient({
             </span>
             {unansweredTotal > 0 && (
               <span
-                className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white"
+                className="rounded-full bg-aurora-warning-bg0 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white"
                 title={tr(`${unansweredTotal} avis sans réponse`, `${unansweredTotal} unanswered`)}
               >
                 {unansweredTotal}
@@ -380,10 +381,10 @@ export default function ProductsClient({
           <button
             onClick={importFromWhatsApp}
             disabled={importing}
-            className="btn-ghost text-xs font-semibold"
+            className="btn-ghost btn-sm font-semibold"
             title={tr("Importer les produits du catalogue Meta WhatsApp Cloud", "Import products from your Meta WhatsApp Cloud catalog")}
           >
-            {importing ? tr("Importation…", "Importing…") : `⬇ ${tr("Importer depuis WhatsApp", "Import from WhatsApp")}`}
+            {importing ? tr("Importation…", "Importing…") : `${tr("Importer depuis WhatsApp", "Import from WhatsApp")}`}
           </button>
           <button onClick={openAdd} className="btn-primary">
             + {tr("Ajouter un produit", "Add product")}
@@ -402,6 +403,7 @@ export default function ProductsClient({
         <div className="flex flex-1 flex-wrap items-center gap-2">
           <input
             className="input min-w-[200px] flex-1 text-sm"
+            aria-label={tr("Rechercher un produit", "Search products")}
             placeholder={tr("Rechercher par nom ou description…", "Search by name or description…")}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -436,7 +438,7 @@ export default function ProductsClient({
           <button
             type="button"
             onClick={() => setViewMode("grid")}
-            className={`rounded-md px-2.5 py-1 text-xs font-semibold ${
+            className={`rounded-shape-sm px-2.5 py-1 text-xs font-semibold ${
               viewMode === "grid" ? "bg-arctic-800 text-white" : "products-view-toggle-inactive text-arctic-600 hover:text-arctic-900"
             }`}
             title={tr("Vue en grille", "Grid view")}
@@ -446,7 +448,7 @@ export default function ProductsClient({
           <button
             type="button"
             onClick={() => setViewMode("list")}
-            className={`rounded-md px-2.5 py-1 text-xs font-semibold ${
+            className={`rounded-shape-sm px-2.5 py-1 text-xs font-semibold ${
               viewMode === "list" ? "bg-arctic-800 text-white" : "products-view-toggle-inactive text-arctic-600 hover:text-arctic-900"
             }`}
             title={tr("Vue en liste", "List view")}
@@ -480,7 +482,7 @@ export default function ProductsClient({
               setSearchQuery("");
               setStockFilter("all");
             }}
-            className="btn-ghost mt-2 text-xs"
+            className="btn-ghost btn-sm mt-2"
           >
             {tr("Réinitialiser les filtres", "Reset filters")}
           </button>
@@ -519,9 +521,9 @@ export default function ProductsClient({
                     className={
                       "absolute right-2 top-2 rounded px-2 py-0.5 text-xs font-semibold " +
                       (p.stock === 0
-                        ? "bg-red-600 text-white"
+                        ? "bg-aurora-error text-white"
                         : p.stock <= 3
-                          ? "bg-amber-500 text-white"
+                          ? "bg-aurora-warning text-white"
                           : "bg-white/90 text-arctic-800")
                     }
                   >
@@ -531,7 +533,7 @@ export default function ProductsClient({
 
                 <div className="flex flex-1 flex-col space-y-2 p-3">
                   <div className="flex items-start justify-between gap-2">
-                    <h3 className="font-semibold leading-tight text-arctic-900">{p.name}</h3>
+                    <h2 className="font-semibold leading-tight text-arctic-900">{p.name}</h2>
                     <span className="whitespace-nowrap font-bold text-brand-dark">
                       {formatMoney(p.priceCents, currency)}
                     </span>
@@ -547,23 +549,24 @@ export default function ProductsClient({
                       <button
                         type="button"
                         onClick={() => openProductReviews(p.id)}
-                        className="flex w-full items-center justify-between rounded-md bg-amber-50/70 px-2 py-1 text-left text-xs transition hover:bg-amber-100/70"
+                        className="flex w-full items-center justify-between rounded-shape-xs bg-aurora-warning-bg px-2 py-1 text-left text-xs transition hover:bg-aurora-warning/15"
                       >
                         {rCount > 0 ? (
-                          <span className="flex items-center gap-1 font-medium text-amber-800">
-                            <span className="text-amber-500">★</span>
+                          <span className="flex items-center gap-1 font-medium text-aurora-warning-text">
+                            <Glyph name="star-filled" size={12} className="text-aurora-warning-text" />
                             <span>{rAvg}</span>
                             <span className="text-arctic-600">
                               ({rCount} {tr("avis", rCount === 1 ? "review" : "reviews")})
                             </span>
                           </span>
                         ) : (
-                          <span className="text-[11px] text-arctic-500">
-                            ☆ {tr("Aucun avis client", "No reviews yet")}
+                          <span className="inline-flex items-center gap-1 text-[11px] text-arctic-600">
+                            <Glyph name="star" size={11} />
+                            {tr("Aucun avis client", "No reviews yet")}
                           </span>
                         )}
                         {rUnans > 0 && (
-                          <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                          <span className="rounded-full bg-aurora-warning px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
                             {tr(`${rUnans} à répondre`, `${rUnans} to reply`)}
                           </span>
                         )}
@@ -606,25 +609,29 @@ export default function ProductsClient({
                   )}
 
                   <div className="mt-auto flex flex-wrap gap-1.5 pt-2">
-                    <button onClick={() => openEdit(p)} className="btn-ghost flex-1 !py-1 text-xs">
+                    <button onClick={() => openEdit(p)} className="btn-ghost btn-sm flex-1">
                       {tr("Modifier", "Edit")}
                     </button>
                     <button
                       onClick={() => duplicateProduct(p)}
-                      className="btn-ghost !py-1 text-xs"
+                      className="btn-ghost btn-sm"
                       title={tr("Dupliquer ce produit", "Duplicate this product")}
                     >
                       {tr("Copier", "Copy")}
                     </button>
                     <button
                       onClick={() => toggleActive(p)}
-                      className="btn-ghost !py-1 text-xs"
+                      className="btn-ghost btn-sm"
                       title={p.isActive ? tr("Masquer", "Hide") : tr("Afficher", "Show")}
                     >
                       {p.isActive ? tr("Masquer", "Hide") : tr("Afficher", "Show")}
                     </button>
-                    <button onClick={() => remove(p)} className="btn-danger !py-1 text-xs">
-                      ✕
+                    <button
+                      onClick={() => remove(p)}
+                      aria-label={tr("Supprimer le produit", "Delete product")}
+                      className="btn-danger btn-sm btn-icon"
+                    >
+                      <Glyph name="close" size={16} />
                     </button>
                   </div>
 
@@ -675,18 +682,18 @@ export default function ProductsClient({
                         <button
                           type="button"
                           onClick={() => openProductReviews(p.id)}
-                          className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:opacity-90"
+                          className="inline-flex items-center gap-1 rounded-full bg-aurora-warning-bg px-2 py-0.5 text-[11px] font-medium text-aurora-warning-text hover:opacity-90"
                         >
-                          <span className="text-amber-500">★</span>
+                          <Glyph name="star-filled" size={12} className="text-aurora-warning-text" />
                           {rCount > 0 ? `${rAvg} (${rCount})` : "0"}
                           {rUnans > 0 && (
-                            <span className="ml-0.5 inline-block h-1.5 w-1.5 rounded-full bg-amber-600" />
+                            <span className="ml-0.5 inline-block h-1.5 w-1.5 rounded-full bg-aurora-warning" />
                           )}
                         </button>
                       );
                     })()}
                   </div>
-                  <div className="text-xs text-arctic-500 truncate">{p.description || tr("Sans description", "No description")}</div>
+                  <div className="text-xs text-arctic-600 truncate">{p.description || tr("Sans description", "No description")}</div>
                 </div>
               </div>
 
@@ -716,16 +723,16 @@ export default function ProductsClient({
 
                 {/* Actions */}
                 <div className="flex items-center gap-1">
-                  <button onClick={() => openEdit(p)} className="btn-ghost !py-1 text-xs">
+                  <button onClick={() => openEdit(p)} className="btn-ghost btn-sm">
                     {tr("Modifier", "Edit")}
                   </button>
-                  <button onClick={() => duplicateProduct(p)} className="btn-ghost !py-1 text-xs" title={tr("Dupliquer", "Duplicate")}>
+                  <button onClick={() => duplicateProduct(p)} className="btn-ghost btn-sm" title={tr("Dupliquer", "Duplicate")}>
                     {tr("Copier", "Copy")}
                   </button>
-                  <button onClick={() => toggleActive(p)} className="btn-ghost !py-1 text-xs">
+                  <button onClick={() => toggleActive(p)} className="btn-ghost btn-sm">
                     {p.isActive ? tr("Masquer", "Hide") : tr("Afficher", "Show")}
                   </button>
-                  <button onClick={() => remove(p)} className="btn-danger !py-1 text-xs">
+                  <button onClick={() => remove(p)} className="btn-danger btn-sm">
                     {tr("Supprimer", "Delete")}
                   </button>
                 </div>
@@ -743,8 +750,12 @@ export default function ProductsClient({
               <h2 className="font-bold text-arctic-900">
                 {editingId ? tr("Modifier le produit", "Edit product") : tr("Ajouter un produit", "Add product")}
               </h2>
-              <button onClick={() => setOpen(false)} className="text-arctic-500 hover:text-arctic-800">
-                ✕
+              <button
+                onClick={() => setOpen(false)}
+                aria-label={tr("Fermer", "Close")}
+                className="grid min-h-6 min-w-6 place-items-center rounded-shape-sm text-arctic-600 hover:text-arctic-800"
+              >
+                <Glyph name="close" size={16} />
               </button>
             </div>
             <form onSubmit={save} className="flex-1 max-h-[80dvh] space-y-4 overflow-y-auto overscroll-contain p-5">
@@ -758,8 +769,8 @@ export default function ProductsClient({
                   )}
                 </div>
                 <div className="flex-1">
-                  <label className="label">{tr("Photo du produit", "Product photo")}</label>
-                  <input
+                  <label htmlFor="productsclient-1" className="label">{tr("Photo du produit", "Product photo")}</label>
+                  <input id="productsclient-1"
                     type="file"
                     accept="image/*"
                     onChange={onFile}
@@ -770,8 +781,8 @@ export default function ProductsClient({
               </div>
 
               <div>
-                <label className="label">{tr("Nom", "Name")}</label>
-                <input
+                <label htmlFor="productsclient-2" className="label">{tr("Nom", "Name")}</label>
+                <input id="productsclient-2"
                   className="input"
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -830,8 +841,8 @@ export default function ProductsClient({
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="label">{tr("État du produit", "Product condition")}</label>
-                  <select
+                  <label htmlFor="productsclient-3" className="label">{tr("État du produit", "Product condition")}</label>
+                  <select id="productsclient-3"
                     className="input"
                     value={form.condition}
                     onChange={(e) => setForm({ ...form, condition: e.target.value })}
@@ -843,8 +854,8 @@ export default function ProductsClient({
                 </div>
 
                 <div>
-                  <label className="label">{tr("Collection (facultative)", "Collection (optional)")}</label>
-                  <select
+                  <label htmlFor="productsclient-4" className="label">{tr("Collection (facultative)", "Collection (optional)")}</label>
+                  <select id="productsclient-4"
                     className="input"
                     value={form.collectionId}
                     onChange={(e) => setForm({ ...form, collectionId: e.target.value })}
@@ -852,7 +863,7 @@ export default function ProductsClient({
                     <option value="">— {tr("Aucune collection", "No collection")} —</option>
                     {collections.map((c) => (
                       <option key={c.id} value={c.id}>
-                        📁 {c.name}
+                        <Glyph name="folder" size={14} /> {c.name}
                       </option>
                     ))}
                   </select>
@@ -860,8 +871,8 @@ export default function ProductsClient({
               </div>
 
               <div>
-                <label className="label">{tr("Tailles / variantes (séparées par des virgules, facultatif)", "Sizes / variants (comma-separated, optional)")}</label>
-                <input
+                <label htmlFor="productsclient-5" className="label">{tr("Tailles / variantes (séparées par des virgules, facultatif)", "Sizes / variants (comma-separated, optional)")}</label>
+                <input id="productsclient-5"
                   className="input"
                   placeholder="S, M, L, XL"
                   value={form.sizes}
@@ -870,8 +881,8 @@ export default function ProductsClient({
               </div>
 
               <div>
-                <label className="label">{tr("Description (facultative)", "Description (optional)")}</label>
-                <textarea
+                <label htmlFor="productsclient-6" className="label">{tr("Description (facultative)", "Description (optional)")}</label>
+                <textarea id="productsclient-6"
                   className="input min-h-[72px]"
                   value={form.description}
                   onChange={(e) => setForm({ ...form, description: e.target.value })}
@@ -883,13 +894,13 @@ export default function ProductsClient({
                   type="checkbox"
                   checked={form.isActive}
                   onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
-                  className="h-4 w-4 rounded border-arctic-400/45 text-brand focus:ring-brand"
+                  className="h-6 w-6 shrink-0 rounded-shape-xs border-arctic-400/45 text-brand focus:ring-brand"
                 />
                 {tr("Afficher dans le catalogue public", "Show in public catalog")}
               </label>
 
               {error && (
-                <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>
+                <p className="rounded-lg bg-aurora-error-bg px-3 py-2 text-sm text-aurora-error-text">{error}</p>
               )}
 
               <div className="flex justify-end gap-2 pt-1">
@@ -918,8 +929,8 @@ export default function ProductsClient({
                 <h2 className="font-bold text-arctic-900 flex items-center gap-2">
                   <span>{tr("Avis clients", "Customer reviews")}</span>
                   {overallAvg !== null && (
-                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">
-                      ★ {overallAvg} ({totalReviews})
+                    <span className="inline-flex items-center gap-1 rounded-full bg-aurora-warning-bg px-2 py-0.5 text-xs font-semibold text-aurora-warning-text">
+                      <Glyph name="star-filled" size={11} /> {overallAvg} ({totalReviews})
                     </span>
                   )}
                 </h2>
@@ -933,9 +944,10 @@ export default function ProductsClient({
               <button
                 type="button"
                 onClick={() => setReviewsOpen(false)}
-                className="rounded-lg p-1 text-arctic-500 hover:bg-arctic-200/60 hover:text-arctic-800"
+                aria-label={tr("Fermer", "Close")}
+                className="grid min-h-6 min-w-6 place-items-center rounded-shape-sm p-1 text-arctic-600 hover:bg-arctic-200/60 hover:text-arctic-800"
               >
-                ✕
+                <Glyph name="close" size={14} />
               </button>
             </div>
 

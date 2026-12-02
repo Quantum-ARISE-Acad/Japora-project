@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import ProductPlaceholder from "@/components/ProductPlaceholder";
 import { usePublicLang } from "@/components/PublicLanguageProvider";
+import Glyph from "@/components/Glyph";
 
 export type VendorReviewItem = {
   id: string;
@@ -186,7 +187,7 @@ export default function VendorReviewsManager({
             <option value={0}>{tr("Toutes les notes", "All ratings")}</option>
             {[5, 4, 3, 2, 1].map((star) => (
               <option key={star} value={star}>
-                {"★".repeat(star)} ({star}/5)
+                {star} / 5
               </option>
             ))}
           </select>
@@ -194,7 +195,7 @@ export default function VendorReviewsManager({
       )}
 
       {actionError && (
-        <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{actionError}</p>
+        <p className="rounded-lg bg-aurora-error-bg px-3 py-2 text-xs text-aurora-error-text">{actionError}</p>
       )}
 
       {filtered.length === 0 ? (
@@ -231,9 +232,15 @@ export default function VendorReviewsManager({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-semibold text-arctic-900">{rev.customerName}</span>
-                        <span className="text-xs font-medium text-amber-500" aria-label={`${rev.rating}/5`}>
-                          {"★".repeat(rev.rating)}
-                          <span className="text-arctic-300">{"★".repeat(Math.max(0, 5 - rev.rating))}</span>
+                        <span className="inline-flex items-center gap-0.5 text-aurora-warning-text" aria-label={`${rev.rating}/5`}>
+                          {Array.from({ length: rev.rating }, (_, i) => (
+                            <Glyph key={i} name="star-filled" size={11} />
+                          ))}
+                          <span className="text-arctic-300">
+                            {Array.from({ length: Math.max(0, 5 - rev.rating) }, (_, i) => (
+                              <Glyph key={i} name="star" size={11} />
+                            ))}
+                          </span>
                         </span>
                         <span className="text-[11px] text-arctic-500">
                           {new Date(rev.createdAt).toLocaleDateString(locale === "fr" ? "fr-FR" : "en-US")}
@@ -284,7 +291,7 @@ export default function VendorReviewsManager({
                       className="btn-danger !px-2 !py-1 text-xs"
                       title={tr("Supprimer cet avis", "Delete this review")}
                     >
-                      {deletingId === rev.id ? "…" : "✕"}
+                      {deletingId === rev.id ? "…" : <Glyph name="close" size={12} />}
                     </button>
                   </div>
                 </div>
@@ -298,8 +305,8 @@ export default function VendorReviewsManager({
                 )}
 
                 {rev.reply && !isEditing && (
-                  <div className="rounded-r-md border-l-2 border-emerald-600 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
-                    <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                  <div className="rounded-r-md border-l-2 border-signal-fill bg-arctic-100/60 px-3 py-2 text-xs text-signal-text">
+                    <span className="block text-[10px] font-bold uppercase tracking-wider text-signal-text">
                       {tr("Votre réponse (visible sur la boutique)", "Your reply (public on storefront)")}
                     </span>
                     <p className="mt-0.5 whitespace-pre-wrap">{rev.reply}</p>
