@@ -269,6 +269,8 @@ export default function HowToUseClient() {
         const revealStep = (node: HTMLElement) => {
           if (node.dataset.shown) return;
           node.dataset.shown = "1";
+          // motion.css hides [data-step] itself; only its [data-rise] children animate.
+          node.style.opacity = "1";
           animate(node.querySelectorAll<HTMLElement>("[data-rise]"), {
             opacity: [0, 1],
             translateY: [18, 0],
