@@ -32,7 +32,6 @@ export default async function AnalyticsPage() {
     prisma.customer.findMany({
       where: { vendorId: vendor.id, deletedAt: null },
       orderBy: { totalSpentCents: "desc" },
-      take: 50,
     }),
     prisma.funnelEvent.findMany({
       where: { vendorId: vendor.id },
@@ -44,7 +43,7 @@ export default async function AnalyticsPage() {
         createdAt: true,
       },
       orderBy: { createdAt: "desc" },
-      take: 2500,
+      take: 10000,
     }),
     prisma.whatsAppMessage.count({
       where: { vendorId: vendor.id, direction: "IN" },

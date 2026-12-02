@@ -3,6 +3,13 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { formatMoney } from "@/lib/utils";
+import {
+  ANALYTICS_PERIODS,
+  computeAnalyticsRange,
+  getAnalyticsChartTitle,
+  selectChartAxisIndices,
+  type AnalyticsPeriodKey,
+} from "@/lib/analytics";
 import ProductPlaceholder from "@/components/ProductPlaceholder";
 import { usePublicLang } from "@/components/PublicLanguageProvider";
 
@@ -65,15 +72,6 @@ export type AnalyticsCampaignSummary = {
   orders: number;
   revenueCents: number;
 };
-
-type PeriodKey = "7d" | "30d" | "90d" | "all";
-
-const PERIODS: { key: PeriodKey; labelFr: string; labelEn: string; days: number | null }[] = [
-  { key: "7d", labelFr: "7 jours", labelEn: "7 days", days: 7 },
-  { key: "30d", labelFr: "30 jours", labelEn: "30 days", days: 30 },
-  { key: "90d", labelFr: "90 jours", labelEn: "90 days", days: 90 },
-  { key: "all", labelFr: "Tout l'historique", labelEn: "All time", days: null },
-];
 
 const SOURCE_LABELS: Record<string, { labelFr: string; labelEn: string; color: string }> = {
   catalog: { labelFr: "Catalogue en ligne", labelEn: "Online catalog", color: "bg-signal-fill" },
@@ -140,59 +138,26 @@ export default function AnalyticsClient({
   openReceivablesCents: number;
   openReceivablesCount: number;
 }) {
-  const { tr } = usePublicLang();
-  const [period, setPeriod] = useState<PeriodKey>("30d");
+  const { locale, tr } = usePublicLang();
+  const [period, setPeriod] = useState<AnalyticsPeriodKey>("30d");
 
   const now = useMemo(() => Date.now(), []);
-  const dayMs = 24 * 60 * 60 * 1000;
 
-  const selectedDays = PERIODS.find((p) => p.key === period)?.days ?? null;
-  const cutoffMs = selectedDays ? now - selectedDays * dayMs : 0;
-  const prevCutoffMs = selectedDays ? now - selectedDays * 2 * dayMs : 0;
-
-  // Filtered orders for active period & previous period (for growth %)
-  const filteredOrders = useMemo(
-    () =>
-      selectedDays
-        ? orders.filter((o) => new Date(o.createdAt).getTime() >= cutoffMs)
-        : orders,
-    [orders, selectedDays, cutoffMs],
+  const range = useMemo(
+    () => computeAnalyticsRange(orders, period, now),
+    [orders, period, now],
   );
 
-  const previousOrders = useMemo(
-    () =>
-      selectedDays
-        ? orders.filter((o) => {
-            const t = new Date(o.createdAt).getTime();
-            return t >= prevCutoffMs && t < cutoffMs;
-          })
-        : [],
-    [orders, selectedDays, prevCutoffMs, cutoffMs],
-  );
-
-  const paidOrders = useMemo(
-    () =>
-      filteredOrders.filter(
-        (o) => o.status === "PAID" || o.status === "DELIVERED",
-      ),
-    [filteredOrders],
-  );
-
-  const prevPaidOrders = useMemo(
-    () =>
-      previousOrders.filter(
-        (o) => o.status === "PAID" || o.status === "DELIVERED",
-      ),
-    [previousOrders],
-  );
-
-  const pendingOrders = useMemo(
-    () =>
-      filteredOrders.filter(
-        (o) => o.status === "NEW" || o.status === "CONFIRMED",
-      ),
-    [filteredOrders],
-  );
+  const {
+    selectedDays,
+    cutoffMs,
+    filteredOrders,
+    paidOrders,
+    prevPaidOrders,
+    pendingOrders,
+    dailyData,
+    hasSales,
+  } = range;
 
   const totalRevenue = paidOrders.reduce((s, o) => s + o.totalCents, 0);
   const prevRevenue = prevPaidOrders.reduce((s, o) => s + o.totalCents, 0);
@@ -201,7 +166,7 @@ export default function AnalyticsClient({
     paidOrders.length > 0 ? Math.round(totalRevenue / paidOrders.length) : 0;
 
   const revenueGrowthPct =
-    selectedDays && prevRevenue > 0
+    selectedDays !== null && prevRevenue > 0
       ? Math.round(((totalRevenue - prevRevenue) / prevRevenue) * 100)
       : null;
 
@@ -290,34 +255,12 @@ export default function AnalyticsClient({
     };
   }, [funnelEvents, selectedDays, cutoffMs, paidOrders.length, filteredOrders.length, tr]);
 
-  // Daily chart data (14 bars for 7d/30d, or 14 buckets for 90d/all)
-  const chartDays = selectedDays === 7 ? 7 : 14;
-  const dailyData = useMemo(() => {
-    return Array.from({ length: chartDays }, (_, i) => {
-      const d = new Date(now - (chartDays - 1 - i) * dayMs);
-      const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-      const dayEnd = dayStart + dayMs;
-
-      const dayPaid = paidOrders.filter((o) => {
-        const t = new Date(o.createdAt).getTime();
-        return t >= dayStart && t < dayEnd;
-      });
-      const dayAll = filteredOrders.filter((o) => {
-        const t = new Date(o.createdAt).getTime();
-        return t >= dayStart && t < dayEnd;
-      });
-
-      const rev = dayPaid.reduce((acc, o) => acc + o.totalCents, 0);
-      return {
-        date: `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`,
-        rev,
-        paidCount: dayPaid.length,
-        totalCount: dayAll.length,
-      };
-    });
-  }, [chartDays, now, dayMs, paidOrders, filteredOrders]);
-
   const maxDayRev = Math.max(1, ...dailyData.map((d) => d.rev));
+  const chartAxisIndices = useMemo(
+    () => selectChartAxisIndices(dailyData.length, 7),
+    [dailyData.length],
+  );
+  const chartTitle = getAnalyticsChartTitle(period, locale === "fr" ? "fr" : "en");
 
   // Product performance table (units sold, revenue, views, stock)
   const productPerformance = useMemo(() => {
@@ -489,7 +432,7 @@ export default function AnalyticsClient({
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-shape-full border border-arctic-300/70 bg-arctic-50 p-1">
-            {PERIODS.map((p) => {
+            {ANALYTICS_PERIODS.map((p) => {
               const active = period === p.key;
               return (
                 <button
@@ -523,7 +466,7 @@ export default function AnalyticsClient({
         <div className="card p-5 space-y-1.5">
           <div className="flex items-center justify-between">
             <span className="text-xs uppercase tracking-wider text-arctic-600 font-semibold">
-              {tr("Chiffre d'affaires encaissé", "Collected revenue")}
+              {tr("Argent encaissé", "Money Collected")}
             </span>
             {revenueGrowthPct !== null && (
               <span
@@ -541,87 +484,93 @@ export default function AnalyticsClient({
             {formatMoney(totalRevenue, currency)}
           </div>
           <div className="text-[11px] text-signal-text font-medium">
-            {paidOrders.length} {tr("commande(s) payée(s) / livrée(s)", "paid / delivered order(s)")}
+            {tr("Commandes payées et livrées", "Paid and delivered orders")} ({paidOrders.length})
           </div>
         </div>
 
         <div className="card p-5 space-y-1.5">
           <div className="text-xs uppercase tracking-wider text-arctic-600 font-semibold">
-            {tr("En attente d'encaissement", "Pending collection")}
+            {tr("Argent restant à recevoir", "Money Still Owed")}
           </div>
           <div className="a-num text-2xl font-black text-aurora-warning-text">
             {formatMoney(pendingRevenue + openReceivablesCents, currency)}
           </div>
           <div className="text-[11px] text-arctic-600 font-medium">
-            {pendingOrders.length} {tr("cmd en cours", "pending orders")} · {openReceivablesCount}{" "}
-            {tr("créance(s) client", "open receivable(s)")}
+            {tr("Commandes non payées et montants en attente", "Unpaid orders and outstanding amounts")}
           </div>
         </div>
 
         <div className="card p-5 space-y-1.5">
           <div className="text-xs uppercase tracking-wider text-arctic-600 font-semibold">
-            {tr("Panier moyen", "Avg. order value")}
+            {tr("Panier moyen", "Average Order Value")}
           </div>
           <div className="a-num text-2xl font-black text-arctic-900">
             {formatMoney(avgOrder, currency)}
           </div>
           <div className="text-[11px] text-arctic-600 font-medium">
-            {tr("Sur", "Across")} {filteredOrders.length} {tr("commande(s) reçue(s)", "received order(s)")}
+            {tr("Montant moyen par commande finalisée", "Average amount per completed order")}
           </div>
         </div>
 
         <div className="card p-5 space-y-1.5">
           <div className="text-xs uppercase tracking-wider text-arctic-600 font-semibold">
-            {tr("Taux de conversion", "Conversion rate")}
+            {tr("Taux de conversion des ventes", "Sales Conversion Rate")}
           </div>
           <div className="a-num text-2xl font-black text-signal-text">
             {filteredFunnel.conversionRate}%
           </div>
           <div className="text-[11px] text-arctic-600 font-medium">
-            {filteredFunnel.visits} {tr("visite(s)", "visit(s)")} → {filteredFunnel.confirmed} {tr("achat(s)", "order(s)")}
+            {tr("Visiteurs ayant passé commande", "Visitors who completed an order")}
+            {filteredFunnel.visits > 0 ? ` (${filteredFunnel.confirmed}/${filteredFunnel.visits})` : ""}
           </div>
         </div>
 
         <div className="card p-5 space-y-1.5">
           <div className="text-xs uppercase tracking-wider text-arctic-600 font-semibold">
-            {tr("Fidélisation clients", "Customer retention")}
+            {tr("Clients fidèles", "Returning Customers")}
           </div>
           <div className="a-num text-2xl font-black text-arctic-900">
             {retentionRatePct}%
           </div>
           <div className="text-[11px] text-arctic-600 font-medium">
-            {repeatCustomersCount} {tr("client(s) récurrent(s) sur", "repeat customer(s) out of")} {customers.length}
+            {tr("Clients revenus commander à nouveau", "Customers who came back and ordered again")}
+            {customers.length > 0 ? ` (${repeatCustomersCount}/${customers.length})` : ""}
           </div>
         </div>
 
         <div className="card p-5 space-y-1.5">
           <div className="text-xs uppercase tracking-wider text-arctic-600 font-semibold">
-            {tr("Activité Assistant WhatsApp", "WhatsApp Assistant activity")}
+            {tr("Activité de l'assistant WhatsApp", "WhatsApp Assistant Activity")}
           </div>
           <div className="a-num text-2xl font-black text-arctic-900">
             {whatsappMetrics.inboundCount + whatsappMetrics.outboundCount}
           </div>
           <div className="text-[11px] text-arctic-600 font-medium">
-            {whatsappMetrics.inboundCount} {tr("reçus", "inbound")} · {whatsappMetrics.outboundCount}{" "}
-            {tr("envoyés", "outbound")} ({whatsappMetrics.botRepliesCount} {tr("réponses IA", "AI replies")})
+            {whatsappMetrics.inboundCount}{" "}
+            {tr(
+              whatsappMetrics.inboundCount === 1 ? "message client" : "messages clients",
+              whatsappMetrics.inboundCount === 1 ? "customer message" : "customer messages",
+            )}{" "}
+            · {whatsappMetrics.outboundCount}{" "}
+            {tr(
+              whatsappMetrics.outboundCount === 1 ? "réponse" : "réponses",
+              whatsappMetrics.outboundCount === 1 ? "reply" : "replies",
+            )}
           </div>
         </div>
       </div>
 
-      {/* Daily Revenue & Orders Evolution */}
+      {/* Daily Sales Chart */}
       <section className="card p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-arctic-900">
-              {tr(
-                `Évolution quotidienne des ventes (${chartDays} derniers jours)`,
-                `Daily sales evolution (last ${chartDays} days)`,
-              )}
+              {chartTitle}
             </h2>
             <p className="text-xs text-arctic-600">
               {tr(
-                "Survolez une barre pour voir le chiffre d'affaires et le nombre de commandes du jour",
-                "Hover over a bar to see daily revenue and order count",
+                "Activité des ventes et des commandes par jour",
+                "Sales and order activity by day",
               )}
             </p>
           </div>
@@ -632,36 +581,81 @@ export default function AnalyticsClient({
           </div>
         </div>
 
-        <div
-          className={`grid items-end gap-2 h-44 pt-6 border-t border-arctic-300/30 ${
-            chartDays === 7 ? "grid-cols-7" : "grid-cols-14"
-          }`}
-        >
-          {dailyData.map((d, i) => {
-            const pct = d.rev > 0 ? Math.max(10, Math.round((d.rev / maxDayRev) * 100)) : 4;
-            const isToday = i === dailyData.length - 1;
-            return (
-              <div key={d.date} className="flex flex-col items-center gap-1.5 h-full justify-end group">
-                <div className="relative flex flex-col items-center w-full h-full justify-end">
-                  <div className="pointer-events-none absolute -top-9 rounded-shape-sm bg-stone-900 px-2 py-1 text-[10px] font-semibold text-white shadow-md opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-20">
-                    {formatMoney(d.rev, currency)} · {d.totalCount} {tr("cmd", "ord")}
-                  </div>
+        {!hasSales || dailyData.length === 0 ? (
+          <div className="flex h-44 items-center justify-center border-t border-arctic-300/30 pt-4 text-center">
+            <p className="text-sm text-arctic-600">
+              {tr(
+                "Aucune vente enregistrée sur cette période.",
+                "No sales recorded for this period.",
+              )}
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2 border-t border-arctic-300/30 pt-6">
+            <div
+              data-period={period}
+              data-bar-count={dailyData.length}
+              className={`flex h-40 items-end ${
+                dailyData.length <= 7
+                  ? "gap-2"
+                  : dailyData.length <= 35
+                    ? "gap-1"
+                    : dailyData.length <= 95
+                      ? "gap-0.5"
+                      : "gap-px"
+              }`}
+            >
+              {dailyData.map((d, i) => {
+                const pct = d.rev > 0 ? Math.max(10, Math.round((d.rev / maxDayRev) * 100)) : 0;
+                const isToday = i === dailyData.length - 1;
+                return (
                   <div
-                    className={`w-full rounded-t-md transition-all duration-medium ${
-                      isToday
-                        ? "bg-signal-fill"
-                        : d.rev > 0
-                          ? "bg-brand/80 group-hover:bg-brand"
-                          : "bg-arctic-200/80"
+                    key={d.dateKey}
+                    className={`group relative flex h-full min-w-0 flex-1 flex-col items-center justify-end ${
+                      dailyData.length === 1 ? "mx-auto max-w-[64px]" : ""
                     }`}
-                    style={{ height: `${pct}%` }}
-                  />
-                </div>
-                <span className="text-[10px] font-medium text-arctic-600 truncate">{d.date}</span>
+                  >
+                    <div className="pointer-events-none absolute -top-9 z-20 whitespace-nowrap rounded-shape-sm bg-stone-900 px-2 py-1 text-[10px] font-semibold text-white opacity-0 shadow-md transition group-hover:opacity-100">
+                      {d.fullDate} · {formatMoney(d.rev, currency)} · {d.paidCount}{" "}
+                      {tr(d.paidCount === 1 ? "vente" : "ventes", d.paidCount === 1 ? "sale" : "sales")}
+                    </div>
+                    <div
+                      className={`w-full rounded-t-shape-xs transition-all duration-medium ${
+                        d.rev === 0
+                          ? "h-[2px] bg-arctic-200/80"
+                          : isToday
+                            ? "bg-signal-fill"
+                            : "bg-brand/80 group-hover:bg-brand"
+                      }`}
+                      style={d.rev > 0 ? { height: `${pct}%` } : undefined}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            {dailyData.length <= 7 ? (
+              <div className="flex items-center gap-2">
+                {dailyData.map((d) => (
+                  <span
+                    key={d.dateKey}
+                    className="min-w-0 flex-1 truncate text-center text-[10px] font-medium text-arctic-600"
+                  >
+                    {d.date}
+                  </span>
+                ))}
               </div>
-            );
-          })}
-        </div>
+            ) : (
+              <div className="flex items-center justify-between text-[10px] font-medium text-arctic-600">
+                {dailyData
+                  .filter((_, idx) => chartAxisIndices.has(idx))
+                  .map((d) => (
+                    <span key={d.dateKey}>{d.date}</span>
+                  ))}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Funnel + Order Statuses + Sales Channels */}
