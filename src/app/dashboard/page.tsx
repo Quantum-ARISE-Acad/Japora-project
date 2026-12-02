@@ -13,15 +13,12 @@ import { emailMode } from "@/lib/email";
 import { isStoreSetupComplete } from "@/lib/onboarding";
 import StoreSetupCard from "./StoreSetupCard";
 import VendorReviewsManager from "@/components/VendorReviewsManager";
-import { parseWhatsAppAssistantConfig } from "@/lib/whatsapp-config";
-import { isLiveMode } from "@/lib/whatsapp";
 
 export default async function OverviewPage() {
   const vendor = await requireVendor();
   const cookieStore = await cookies();
   const locale = cookieStore.get("japora-lang")?.value === "en" ? "en" : "fr";
   const t = (fr: string, en: string) => (locale === "fr" ? fr : en);
-  const tr = t;
 
   const [productCount, lowStock, orders, receivablesOpenCents, customerCount, followerCount, hustle, reviewAgg, recentReviews] =
     await Promise.all([
@@ -134,10 +131,6 @@ export default async function OverviewPage() {
   const shareText = `Bonjour ! Découvrez les nouveautés de ${vendor.shopName} sur notre boutique en ligne :\n\nhttps://japora.app/c/${vendor.shopSlug}`;
   const whatsappStatusShareUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(shareText)}`;
 
-  const waCfg = parseWhatsAppAssistantConfig(vendor.uiPrefs);
-  const waLive = isLiveMode(vendor);
-  const latestWaError = (waCfg.diagnostics || []).find((d) => d.severity !== "ok") || null;
-
   return (
     <div className="space-y-7 a-fade-in">
       {/* No email service connected in production: don't ask sellers to verify an address nobody can mail. */}
@@ -146,55 +139,6 @@ export default async function OverviewPage() {
         verified={Boolean(vendor.emailVerifiedAt) || (emailMode() === "stub" && process.env.NODE_ENV === "production")}
       />
 
-      {/* Alerte de diagnostic WhatsApp Cloud API / IA Gemini en haut du Dashboard */}
-      {latestWaError ? (
-        <div
-          className={`rounded-shape-lg border-2 p-4 ${
-            latestWaError.severity === "error"
-              ? "border-aurora-error/45 bg-aurora-error-bg text-aurora-error-text"
-              : "border-aurora-warning/45 bg-aurora-warning-bg text-aurora-warning-text"
-          }`}
-        >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-1 max-w-3xl">
-              <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-aurora-error-text">
-                <span>
-                  {tr(
-                    `Diagnostic Assistant WhatsApp / IA (${latestWaError.stage.toUpperCase()})`,
-                    `WhatsApp / AI Assistant Diagnostic (${latestWaError.stage.toUpperCase()})`,
-                  )}
-                </span>
-              </div>
-              <div className="text-sm font-bold">{tr(latestWaError.title, latestWaError.titleEn || latestWaError.title)}</div>
-              <p className="text-xs leading-relaxed opacity-90">{tr(latestWaError.message, latestWaError.messageEn || latestWaError.message)}</p>
-              {latestWaError.fixHint && (
-                <p className="mt-1 rounded bg-white/85 p-2 text-xs text-arctic-900 border border-black/10">
-                  <strong>{tr("Solution :", "Fix:")}</strong> {tr(latestWaError.fixHint, latestWaError.fixHintEn || latestWaError.fixHint)}
-                </p>
-              )}
-            </div>
-            <Link
-              href="/dashboard/bot"
-              className="btn-primary text-xs shrink-0"
-            >
-              {tr("Ouvrir le diagnostic WhatsApp", "Open WhatsApp diagnostics")}
-            </Link>
-          </div>
-        </div>
-      ) : !waLive ? (
-        <div className="rounded-shape-lg border border-aurora-warning/35/80 bg-aurora-warning-bg/90 px-4 py-3 text-aurora-warning-text flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs sm:text-sm">
-            <strong>{tr("Assistant WhatsApp en mode Simulation (Stub) :", "WhatsApp Assistant in Simulation (Stub) mode:")}</strong>{" "}
-            {tr(
-              "Renseignez ou transférez votre Phone Number ID et Access Token Meta sur cette boutique pour que la réponse automatique parte sur WhatsApp.",
-              "Enter or transfer your Meta Phone Number ID and Access Token on this store so automatic replies are sent on WhatsApp.",
-            )}
-          </div>
-          <Link href="/dashboard/bot" className="inline-flex min-h-6 shrink-0 items-center text-xs font-bold underline hover:no-underline">
-            {tr("Configurer l'Assistant WhatsApp", "Configure WhatsApp Assistant")}
-          </Link>
-        </div>
-      ) : null}
 
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>

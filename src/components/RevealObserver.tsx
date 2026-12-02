@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { usePathname } from "next/navigation";
 
 /**
  * The page's choreographer. One IntersectionObserver for every [data-reveal]
@@ -28,6 +29,11 @@ const SAFETY_NET_MS = 1200;
 const COUNT_DUR_MS = 900;
 
 export default function RevealObserver() {
+  // The observer lives in the root layout, which survives client-side
+  // navigation: re-scan on every route, or a page reached from a link keeps
+  // its [data-reveal] elements hidden for good.
+  const pathname = usePathname();
+
   useEffect(() => {
     const root = document.documentElement;
     root.classList.add("js");
@@ -127,7 +133,7 @@ export default function RevealObserver() {
       window.clearTimeout(net);
       observer?.disconnect();
     };
-  }, []);
+  }, [pathname]);
 
   return null;
 }
