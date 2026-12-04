@@ -11,7 +11,7 @@ import {
   resolveVendorCloudCredentials,
   recordVendorDiagnostic,
 } from "@/lib/whatsapp";
-import { callGeminiWithDiagnostics } from "@/lib/llm";
+import { callGeminiWithDiagnostics, geminiModels } from "@/lib/llm";
 import { getServerTr } from "@/lib/public-locale";
 
 export type SubsystemCheck = {
@@ -238,8 +238,8 @@ export async function GET() {
       label: tr("4. Intelligence artificielle Google Gemini", "4. Google Gemini AI"),
       status: "ok",
       summary: tr(
-        "Clé API Gemini configurée et active (gemini-2.5-flash / gemini-2.0-flash).",
-        "Gemini API key configured and active (gemini-2.5-flash / gemini-2.0-flash).",
+        `Clé API Gemini configurée et active (${geminiModels().join(" / ")}).`,
+        `Gemini API key configured and active (${geminiModels().join(" / ")}).`,
       ),
     });
   }

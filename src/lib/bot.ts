@@ -25,7 +25,9 @@ import {
   generateBotReplyWithDiagnostics,
   reserveLlmCall,
   transcribeAudio,
+  classifyCustomerMessage,
   type CatalogItem,
+  type ClassifiedMessage,
   type ChatTurn,
 } from "./llm";
 import { parseWhatsAppAssistantConfig, explainWhatsAppOrAiError } from "./whatsapp-config";
@@ -73,6 +75,8 @@ export type BotIntent =
   | "handoff"
   | "photo_search"
   | "help"
+  | "thanks"
+  | "language"
   | "unknown";
 
 export type ParsedIntent = {
@@ -81,6 +85,10 @@ export type ParsedIntent = {
   quantity?: number;
   orderRef?: string;
   proposedPrice?: number;
+  /** For "language": the language the customer asked for (fr, en, ee...). */
+  language?: string;
+  /** A short phrase taken as a product name only because nothing else matched. */
+  guessed?: boolean;
 };
 
 /* ------------------------------- Vocabulary ------------------------------- */
@@ -226,6 +234,47 @@ const STRIP_INTENT_RE = new RegExp(
   "g",
 );
 
+// "Merci", "ok", "thanks": a closing word, not a product to look up.
+const THANKS_WORDS = [
+  "merci", "merci beaucoup", "merci bien", "grand merci", "ok", "okay", "ok merci", "d'accord", "dac",
+  "super", "parfait", "cool", "top", "au revoir", "bonne journee", "bonne soiree", "a plus",
+  "thanks", "thank you", "thank you so much", "thx", "great", "bye", "goodbye",
+  "akpe", "akpe na wo", "asante", "nagode", "e se",
+];
+
+// Questions about the shop's service, not about a product: they must not become
+// a product search because they contain "combien" or "vous avez".
+const SERVICE_WORDS = [
+  "livraison", "livrer", "livrez", "livrez-vous", "vous livrez", "delivery", "deliver", "shipping",
+  "paiement", "payer", "payment", "pay with", "pay by", "flooz", "tmoney", "t-money", "mobile money", "momo",
+  "horaire", "horaires", "ouvert", "ouverts", "ouverte", "fermez", "ferme le", "opening hours", "are you open",
+  "echange", "echanger", "retour", "retourner", "rembourse", "remboursement", "refund", "return",
+];
+
+const LANGUAGE_NAMES: Record<string, string[]> = {
+  en: ["english", "anglais"],
+  fr: ["french", "francais"],
+  ee: ["ewe", "eve"],
+  yo: ["yoruba"],
+  ha: ["hausa", "haoussa"],
+  sw: ["swahili", "kiswahili"],
+};
+
+const PRONOUN_PURCHASE_RE =
+  /\b(?:je (?:la|le|les) (?:prends|veux|commande|achete)|je prends (?:ca|celui-ci|celle-ci|celui la|celle la|les deux|\d{1,3}$)|j'?en (?:prends|veux|commande) ?\d{0,3}$|(?:i'?ll|i will) take (?:it|them|that|this one|that one|\d{1,3}$)|i want (?:it|that one|this one))\b/;
+
+/** "Can you speak English?", "En anglais svp", "parlez-moi en français": the language asked for. */
+function requestedLanguage(normalized: string): string | undefined {
+  const words = normalized.split(/\s+/);
+  if (words.length > 12) return undefined;
+  const asks = /\b(?:speak|talk|write|reply|answer|respond|switch|use|in|parle|parlez|parler|ecris|ecrivez|ecrire|reponds|repondez|repondre|en)\b/.test(normalized);
+  if (!asks) return undefined;
+  for (const [code, names] of Object.entries(LANGUAGE_NAMES)) {
+    if (names.some((n) => new RegExp(`\\b${n}\\b`).test(normalized))) return code;
+  }
+  return undefined;
+}
+
 /* --------------------------------- Parser --------------------------------- */
 
 function normalizeIntentText(text: string): string {
@@ -255,7 +304,7 @@ function containsAnyWord(text: string, words: string[]): boolean {
 function isFrenchMessage(text: string): boolean {
   const normalized = normalizeIntentText(text);
   return /[àâçéèêëîïôùûüÿœ]/i.test(text) ||
-    /\b(je|tu|vous|juste|concernant|question|questions|reponds|repondez|comment|pourquoi|commander|commande|acheter|taille|prix|catalogue|stock|aide|suivre|proposer|bonjour|tout|toute)\b/.test(normalized);
+    /\b(je|tu|vous|juste|concernant|question|questions|reponds|repondez|comment|pourquoi|commander|commande|acheter|taille|prix|catalogue|stock|aide|suivre|proposer|bonjour|bonsoir|salut|tout|toute|merci|oui|svp|stp|livraison|livrez|ouvert|ouverts|payer|combien|cherche|anglais|francais|est|les|des|une|mon|ma|mes)\b/.test(normalized);
 }
 
 function productInfoLines(
@@ -373,10 +422,24 @@ export function parseIntent(text: string): ParsedIntent {
   const t = tokenize(text);
   if (!t) return { intent: "unknown", productMatches: [] };
 
+  const language = requestedLanguage(t);
+  if (language) return { intent: "language", productMatches: [], language };
+
+  // "je la prends", "I'll take it": buying the product just discussed. Without
+  // Gemini the keywords cannot tell which one, so the bot asks instead of guessing.
+  if (PRONOUN_PURCHASE_RE.test(t)) {
+    return { intent: "order", productMatches: [], quantity: extractQuantity(t).qty };
+  }
+
+  const closing = t.replace(/[?!.。,]+/g, " ").replace(/\s+/g, " ").trim();
+  if (THANKS_WORDS.includes(closing)) return { intent: "thanks", productMatches: [] };
+
   const orderRef = extractOrderRef(t);
   if (containsAny(t, TRACK_WORDS) || (orderRef && !containsAny(t, ORDER_WORDS))) {
     return { intent: "track_order", productMatches: [], orderRef };
   }
+
+  if (containsAny(t, SERVICE_WORDS)) return { intent: "help", productMatches: [] };
 
   // Do not treat generic questions as product searches merely because they
   // contain a vague term. A product lookup needs a product signal, or a bare
@@ -442,10 +505,59 @@ export function parseIntent(text: string): ParsedIntent {
     return { intent: "greeting", productMatches: [] };
   }
 
-  // Bare product-name guess: short phrase, no keyword → treat as a price check.
-  if (productMatches.length > 0) return { intent: "price_check", productMatches };
+  // Bare product-name guess: a short phrase with no keyword may be a product
+  // name ("senateur"). A longer sentence is not: "le livreur n'est pas venu
+  // hier" must not become a product search.
+  if (productMatches.length > 0 && t.split(/\s+/).length <= 4) {
+    return { intent: "price_check", productMatches, guessed: true };
+  }
 
   return { intent: "unknown", productMatches: [] };
+}
+
+/**
+ * Turn Gemini's reading of the message into the bot's intent. The keyword
+ * reading still has the last word where a mistake would cost the customer:
+ * a negated or how-to purchase sentence never creates an order.
+ */
+export function intentFromClassification(
+  c: ClassifiedMessage,
+  text: string,
+  keyword: ParsedIntent = parseIntent(text),
+): ParsedIntent {
+  const t = tokenize(text);
+  const product = c.product ? [normalizeIntentText(c.product)] : [];
+  switch (c.intent) {
+    case "greeting":
+    case "thanks":
+    case "menu":
+    case "unpaid":
+      return { intent: c.intent, productMatches: [] };
+    case "handoff":
+      return { intent: "handoff", productMatches: [] };
+    case "language":
+      return { intent: "language", productMatches: [], language: c.language || keyword.language };
+    case "track_order":
+      return { intent: "track_order", productMatches: [], orderRef: extractOrderRef(t) };
+    case "price_check":
+      return product.length
+        ? { intent: "price_check", productMatches: product, quantity: c.quantity }
+        : { intent: "help", productMatches: [] };
+    case "order":
+      if (keyword.intent === "help") return keyword;
+      return { intent: "order", productMatches: product, quantity: c.quantity ?? 1 };
+    case "propose_deal":
+      return {
+        intent: "propose_deal",
+        productMatches: product,
+        quantity: c.quantity ?? 1,
+        proposedPrice: c.offer ?? extractProposedPrice(t).price,
+      };
+    case "question":
+      return { intent: "help", productMatches: [] };
+    default:
+      return { intent: "unknown", productMatches: [] };
+  }
 }
 
 /* ----------------------------- Fuzzy matching ----------------------------- */
@@ -495,6 +607,12 @@ const STOP_WORDS = new Set([
   "elle", "lui", "leur", "par", "ne", "pas", "qui", "quoi", "comment",
 ]);
 
+/** "sandale" ~ "sandales"; a 2-letter word like "ok" never matches inside "aso oke". */
+function partialTokenMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  return (a.length >= 3 && b.includes(a)) || (b.length >= 3 && a.includes(b));
+}
+
 function tokens(s: string): string[] {
   return normalize(s)
     .split(" ")
@@ -512,10 +630,12 @@ function scoreTokens(qTokens: string[], cTokens: string[]): number {
   for (const qt of qTokens) {
     let best = Infinity;
     for (const ct of cTokens) {
-      if (ct === qt || ct.includes(qt) || qt.includes(ct)) {
+      if (partialTokenMatch(qt, ct)) {
         best = 0;
         break;
       }
+      // Typos are tolerated in real words only: "ok" is not a misspelt "oke".
+      if (Math.min(qt.length, ct.length) < 4) continue;
       const tolerance = Math.max(1, Math.floor(Math.min(qt.length, ct.length) / 4));
       const d = levenshtein(qt, ct);
       if (d <= tolerance && d < best) best = d;
@@ -569,7 +689,7 @@ async function findBestProductMatch(
     const descScore = hasAttribute ? scoreTokens(qTokens, tokens(p.description)) : Infinity;
     // Also check single-token partial match if multi-token query had extra conversational words
     const partialNameMatches = qTokens.filter((qt) =>
-      tokens(p.name).some((ct) => ct === qt || ct.includes(qt) || qt.includes(ct)),
+      tokens(p.name).some((ct) => partialTokenMatch(qt, ct)),
     ).length;
     const partialScore =
       partialNameMatches > 0 ? 1.2 - (partialNameMatches / qTokens.length) * 0.8 : Infinity;
@@ -611,7 +731,7 @@ async function retrieveForLlm(
       const nameScore = qTokens.length ? scoreTokens(qTokens, tokens(p.name)) : Infinity;
       const descScore = qTokens.length ? scoreTokens(qTokens, tokens(p.description)) : Infinity;
       const overlapCount = qTokens.filter((qt) =>
-        tokens(p.name + " " + p.description).some((ct) => ct.includes(qt) || qt.includes(ct)),
+        tokens(p.name + " " + p.description).some((ct) => partialTokenMatch(qt, ct)),
       ).length;
       const effectiveScore = Math.min(
         nameScore,
@@ -1548,6 +1668,47 @@ export async function respondToPhoto(
  * arrive back as their `id` (MENU / BALANCE / TRACK / DEAL / ORDER:<productId>), which we
  * fast-path here. Outside business hours the away message is prepended.
  */
+/**
+ * What the customer wants. Gemini reads the message first (with the last turns
+ * of the conversation and the shop's product names); the keyword rules answer
+ * only when Gemini is off, not configured, over its daily quota or silent.
+ */
+async function understandMessage(
+  vendorId: string,
+  fromPhone: string,
+  raw: string,
+  waConfig: { aiEnabled?: boolean; geminiApiKey?: string },
+): Promise<ParsedIntent> {
+  const keyword = parseIntent(raw);
+  if (waConfig.aiEnabled === false || !isMediaAiConfigured(waConfig.geminiApiKey)) return keyword;
+  if (raw.trim().length < 2) return keyword;
+  try {
+    if (!(await reserveLlmCall(vendorId))) return keyword;
+    const [history, products] = await Promise.all([
+      conversationHistory(vendorId, fromPhone, raw),
+      prisma.product.findMany({
+        where: { vendorId, isActive: true },
+        orderBy: [{ stock: "desc" }, { createdAt: "desc" }],
+        select: { name: true },
+        take: 60,
+      }),
+    ]);
+    const classified = await classifyCustomerMessage({
+      message: raw,
+      history,
+      productNames: products.map((p) => p.name),
+      vendorGeminiKey: waConfig.geminiApiKey,
+    });
+    if (!classified) return keyword;
+    const parsed = intentFromClassification(classified, raw, keyword);
+    logger.info("bot.understood", { vendorId, intent: parsed.intent, keywordIntent: keyword.intent });
+    return parsed;
+  } catch (e) {
+    logger.warn("bot.understand_failed", { vendorId, error: String(e) });
+    return keyword;
+  }
+}
+
 export async function respondTo(
   vendorId: string,
   fromPhone: string,
@@ -1765,9 +1926,75 @@ export async function respondTo(
     }
   }
 
-  const parsed = parseIntent(raw);
+  const parsed = await understandMessage(vendorId, fromPhone, raw, waConfig);
 
   switch (parsed.intent) {
+    case "thanks": {
+      const french = !/\b(?:thanks|thank|thx|bye|goodbye|great|okay)\b/i.test(raw) || isFrenchMessage(raw);
+      return withAway({
+        reply: french
+          ? `Avec plaisir ! Si vous avez besoin d'autre chose, je suis là.`
+          : `You're welcome! If you need anything else, I'm here.`,
+        intent: parsed.intent,
+        buttons: [
+          { id: "MENU", title: french ? "Voir catalogue" : "See menu" },
+          { id: "TRACK", title: french ? "Suivre commande" : "Track order" },
+        ],
+      });
+    }
+
+    case "language": {
+      const lang = parsed.language || "";
+      if (lang === "en" || lang === "fr") {
+        const en = lang === "en";
+        return withAway({
+          reply: en
+            ? `Of course, I'll answer in English. How can I help you? You can browse the catalog, ask about a product, place or track an order, or propose a deal.`
+            : `Bien sûr, je vous réponds en français. Comment puis-je vous aider ? Vous pouvez voir le catalogue, poser une question sur un article, commander, suivre une commande ou proposer un deal.`,
+          intent: parsed.intent,
+          buttons: [
+            { id: "MENU", title: en ? "See menu" : "Voir catalogue" },
+            { id: "TRACK", title: en ? "Track order" : "Suivre commande" },
+            { id: "DEAL", title: en ? "Propose a deal" : "Proposer un deal" },
+          ],
+        });
+      }
+      const { reply: ai } = await tryLlmAnswer({
+        vendorId,
+        fromPhone,
+        shopName,
+        currency,
+        question:
+          `${raw}\n\n(The customer asks you to use another language${lang ? ` (${lang})` : ""}. ` +
+          `If you can write it well, answer directly in that language and offer your help. ` +
+          `Otherwise say honestly, in their message's language, that you answer in French or English.)`,
+        assistantName: waConfig.assistantName,
+        tagline: vendor?.tagline,
+        category: vendor?.category,
+        region: vendor?.region,
+        bio: vendor?.bio,
+        deliveryInfo,
+        customInstructions: waConfig.customInstructions,
+        vendorGeminiKey: waConfig.geminiApiKey,
+        aiEnabled: waConfig.aiEnabled,
+      });
+      return withAway({
+        reply: ai || `Je peux vous répondre en français ou en anglais. / I can answer in French or English.`,
+        intent: parsed.intent,
+        buttons: [MENU_BUTTON, HANDOFF_BUTTON],
+      });
+    }
+
+    case "handoff": {
+      await startHandoff({ vendorId, contact: fromPhone, reason: "demande du client", lastMessage: raw });
+      return {
+        reply:
+          `D'accord, j'ai prévenu ${shopName}. Le vendeur va vous répondre ici dès que possible.\n\n` +
+          `Pour revenir à l'assistant, écrivez « assistant ».`,
+        intent: "handoff",
+      };
+    }
+
     case "greeting": {
       const customWelcome = waConfig.welcomeMessage
         ? `${waConfig.welcomeMessage}\n\n`
@@ -1914,14 +2141,23 @@ export async function respondTo(
         }
         actionButtons.push(topProducts.length > 0 ? MENU_BUTTON : HANDOFF_BUTTON);
         if (topProducts.length === 0) actionButtons.unshift(MENU_BUTTON);
+        // A long phrase is a question we did not understand, not a product name to quote back.
+        const notFound = parsed.guessed || phrase.split(/\s+/).length > 4
+          ? frenchMessage
+            ? `Je n'ai pas bien compris votre demande. Vous cherchez un article, le suivi d'une commande, ou autre chose ? Vous pouvez aussi parler directement au vendeur.`
+            : `I didn't quite understand. Are you looking for a product, tracking an order, or something else? You can also talk to the seller directly.`
+          : null;
         return withAway({
           reply:
             ai ||
+            notFound ||
             (frenchMessage
               ? `Je n'ai pas trouvé « ${phrase} » chez ${shopName}. Envoyez le nom exact du produit, regardez le catalogue, ou demandez directement au vendeur.`
               : `I couldn't find "${phrase}" at ${shopName}. Send the exact product name, look at the catalog, or ask the seller directly.`),
           intent: parsed.intent,
-          buttons: [{ id: "MENU", title: frenchMessage ? "Voir catalogue" : "See menu" }],
+          buttons: notFound
+            ? [{ id: "MENU", title: frenchMessage ? "Voir catalogue" : "See menu" }, HANDOFF_BUTTON]
+            : [{ id: "MENU", title: frenchMessage ? "Voir catalogue" : "See menu" }],
         });
       }
       const frenchMessage = isFrenchMessage(raw);
@@ -1954,12 +2190,16 @@ export async function respondTo(
 
     case "order": {
       const phrase = parsed.productMatches[0] || "";
-      const product = await findBestProductMatch(vendorId, phrase);
+      const product = phrase ? await findBestProductMatch(vendorId, phrase) : null;
       if (!product) {
         const frenchMessage = isFrenchMessage(raw);
         const products = await topActiveProducts(vendorId, 3);
         return withAway({
-          reply: frenchMessage
+          reply: !phrase
+            ? frenchMessage
+              ? `Quel article souhaitez-vous commander ? Aucune commande n'a encore été créée. Touchez un produit ci-dessous ou envoyez son nom.`
+              : `Which item would you like to order? No order has been created yet. Tap a product below or send its name.`
+            : frenchMessage
             ? `Je n'ai pas reconnu l'article « ${phrase} ». Aucune commande n'a été créée.` +
               (products.length > 0 ? ` Touchez un produit ci-dessous pour le commander :` : ` Demandez le catalogue ou envoyez le nom exact d'un produit disponible.`)
             : `I couldn't identify "${phrase}". No order was created.` +
@@ -1991,6 +2231,7 @@ export async function respondTo(
       const asksAssistantScope = /\b(?:tu reponds|vous repondez|toute? question|tout genre de question|quelles questions|que peux.?tu faire|what can you do|what can i ask|do you answer everything|any question)\b/i.test(normalizeIntentText(raw));
       const { reply: ai } = await tryLlmAnswer({
         vendorId,
+        fromPhone,
         shopName,
         currency,
         question: raw,
@@ -2007,6 +2248,7 @@ export async function respondTo(
       const frenchQuestion = isFrenchMessage(raw);
       const asksOrderHelp = asksOrderProcedure(raw);
       const asksDealHelp = /\b(deal|negocier|négocier|remise|reduction|réduction)\b/i.test(raw);
+      const asksDelivery = /\b(?:livraison|livrer|livrez|livrez-vous|delivery|deliver|shipping)\b/i.test(normalizeIntentText(raw));
       const negatesAction = /\b(?:je ne veux pas|je ne souhaite pas|ne veux pas|n'achete pas|n'achète pas|i don't want|i do not want|don't|do not|not|never|no)\b.{0,50}\b(?:order|buy|purchase|commander|commande|acheter|deal|proposer|bargain)\b/i.test(raw);
       let fallback: string;
       if (asksAssistantScope) {
@@ -2017,6 +2259,14 @@ export async function respondTo(
         fallback = frenchQuestion
           ? `Compris : je n'ai créé ni commande ni deal. Vous pouvez consulter le catalogue ou me poser une question sur un article.`
           : `Understood: I haven't created an order or deal. You can browse the catalog or ask me about a product.`;
+      } else if (asksDelivery) {
+        fallback = vendor?.deliveryEnabled
+          ? frenchQuestion
+            ? `${shopName} livre. Frais : ${formatMoney(vendor.deliveryFeeCents, currency)}${vendor.deliveryZones ? ` ; zones : ${vendor.deliveryZones}` : ""}. Pour un lieu ou un délai précis, demandez au vendeur.`
+            : `${shopName} delivers. Fee: ${formatMoney(vendor.deliveryFeeCents, currency)}${vendor.deliveryZones ? `; areas: ${vendor.deliveryZones}` : ""}. For a specific place or delay, ask the seller.`
+          : frenchQuestion
+            ? `${shopName} n'a pas activé la livraison sur Japora : le retrait se fait en boutique ou s'arrange avec le vendeur sur WhatsApp.`
+            : `${shopName} hasn't turned on delivery on Japora: pick-up is at the shop or arranged with the seller on WhatsApp.`;
       } else if (asksOrderHelp) {
         fallback = frenchQuestion
           ? `Pour passer commande : 1) appuyez sur « Voir catalogue » ; 2) choisissez un article ou demandez son prix ; 3) appuyez sur « Commander » sous l'article. La commande sera enregistrée et transmise au vendeur pour confirmation. Vous recevrez sa référence et un lien de suivi et de paiement.`

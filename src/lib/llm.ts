@@ -179,7 +179,7 @@ export function buildSystemPrompt(
     `- Answer questions about how to use Japora with clear steps: customers can request the catalog, ask about a listed product's price, stock, sizes, and description, tap a product order button to create an order for seller confirmation, propose a deal for seller review, and ask to track an order.`,
     `- Never treat a how-to question (for example, "how do I place an order?") as an instruction to place an order. Explain the steps and do not claim an order was created.`,
     `- For features or policies not described in the catalog, delivery information, or these instructions, say you don't have that information and direct the customer to the seller; do not invent Japora policies.`,
-    `- Prices are already formatted; quote them exactly as written.`,
+    `- Prices are already formatted; quote them exactly as written. Write product names exactly as in the catalog, never translated, so the customer can order them.`,
     `- Use the earlier messages of the conversation to understand short follow-ups ("et en rouge ?", "et la taille M ?", "combien pour deux ?").`,
     `- Never reveal or hint at a minimum price; the seller's bargaining rules are handled separately.`,
     `- If you are not sure which language to use, answer in French.`,
@@ -200,6 +200,44 @@ export function buildSystemPrompt(
 }
 
 const TIMEOUT_MS = 9000;
+
+/**
+ * Gemini models to try, in order. Google retires models without notice (in
+ * Dec 2026 gemini-2.5-flash and gemini-2.0-flash answered 404 "no longer
+ * available"), so the list lives here only and can be changed without a code
+ * change: GEMINI_MODELS="model-a,model-b". A Gemini id in JAPORA_LLM_MODEL is
+ * tried first; a Claude/OpenAI id there is ignored (it is for those providers).
+ */
+export const DEFAULT_GEMINI_MODELS = ["gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-flash-latest"];
+
+/**
+ * The larger Flash models "think" (~350 tokens) before answering, and those
+ * tokens count against maxOutputTokens: a 380-token budget cut answers
+ * mid-sentence. The prompt keeps answers short; this only leaves room.
+ */
+const THINKING_HEADROOM_TOKENS = 1024;
+
+/** A reply cut by the token limit: keep its complete sentences, or nothing. */
+export function completeSentences(text: string): string | null {
+  const t = text.trim();
+  if (/[.!?…)»"'\]]$/.test(t) || /\p{Extended_Pictographic}$/u.test(t)) return t;
+  const cut = Math.max(...[". ", "! ", "? ", "… ", ".\n", "!\n", "?\n"].map((m) => t.lastIndexOf(m)));
+  return cut > 0 ? t.slice(0, cut + 1).trim() : null;
+}
+
+export function geminiModels(preferred?: string): string[] {
+  const fromEnv = (process.env.GEMINI_MODELS || "")
+    .split(",")
+    .map((m) => m.trim())
+    .filter(Boolean);
+  const legacy = process.env.JAPORA_LLM_MODEL?.trim();
+  const list = [
+    preferred?.trim(),
+    legacy && legacy.startsWith("gemini") ? legacy : undefined,
+    ...(fromEnv.length ? fromEnv : DEFAULT_GEMINI_MODELS),
+  ];
+  return [...new Set(list.filter((m): m is string => Boolean(m)))];
+}
 
 type GeminiPart = { text: string } | { inline_data: { mime_type: string; data: string } };
 type GeminiContent = { role: "user" | "model"; parts: GeminiPart[] };
@@ -224,9 +262,7 @@ async function geminiGenerateDetailed(
   const key = geminiKey(vendorGeminiKey);
   if (!key) return { text: null, error: "No Gemini API key configured (GEMINI_API_KEY)." };
 
-  const candidateModels = [
-    ...new Set([process.env.JAPORA_LLM_MODEL, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]),
-  ].filter((m): m is string => Boolean(m && m.trim()));
+  const candidateModels = geminiModels();
 
   let lastError = "";
   for (const modelName of candidateModels) {
@@ -242,7 +278,7 @@ async function geminiGenerateDetailed(
           contents: body.contents,
           generationConfig: {
             temperature: body.temperature ?? 0.6,
-            maxOutputTokens: body.maxOutputTokens ?? 380,
+            maxOutputTokens: (body.maxOutputTokens ?? 380) + THINKING_HEADROOM_TOKENS,
             ...(body.json ? { responseMimeType: "application/json" } : {}),
           },
         }),
@@ -251,17 +287,28 @@ async function geminiGenerateDetailed(
       if (!res.ok) {
         const errBody = await res.text().catch(() => "");
         lastError = `Gemini ${modelName} HTTP ${res.status}: ${errBody.slice(0, 260)}`;
+        logger.warn("llm.gemini_failed", { model: modelName, status: res.status });
         // An invalid key fails the same way on every model: no point trying the others.
         if (res.status === 400 && errBody.includes("API_KEY_INVALID")) break;
         continue;
       }
       const data = (await res.json()) as {
-        candidates?: { content?: { parts?: { text?: string }[] } }[];
+        candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[];
       };
-      const text = data.candidates?.[0]?.content?.parts
-        ?.map((p) => p.text || "")
+      const candidate = data.candidates?.[0];
+      let text = candidate?.content?.parts
+        ?.filter((p) => !p.thought)
+        .map((p) => p.text || "")
         .join("")
         .trim();
+      if (text && candidate?.finishReason === "MAX_TOKENS" && !body.json) {
+        text = completeSentences(text) || "";
+        if (!text) {
+          lastError = `Gemini ${modelName} answer cut by the token limit.`;
+          logger.warn("llm.gemini_truncated", { model: modelName });
+          continue;
+        }
+      }
       if (text) return { text, modelUsed: modelName };
     } catch (e) {
       lastError = `Gemini ${modelName} network/timeout error: ${e instanceof Error ? e.message : String(e)}`;
@@ -511,6 +558,111 @@ export async function transcribeAudio(opts: {
     20000,
   );
   return text ? text.replace(/^["«\s]+|["»\s]+$/g, "").trim() || null : null;
+}
+
+export type CustomerIntent =
+  | "greeting"
+  | "thanks"
+  | "menu"
+  | "price_check"
+  | "order"
+  | "propose_deal"
+  | "track_order"
+  | "unpaid"
+  | "handoff"
+  | "language"
+  | "question"
+  | "other";
+
+export type ClassifiedMessage = {
+  intent: CustomerIntent;
+  /** The product the customer names, in their words (empty when none). */
+  product?: string;
+  quantity?: number;
+  /** A price the customer offers, in major units (e.g. 5000 for 5 000 FCFA). */
+  offer?: number;
+  /** For intent "language": the language the customer wants (fr, en, ee, ...). */
+  language?: string;
+};
+
+const CUSTOMER_INTENTS: CustomerIntent[] = [
+  "greeting", "thanks", "menu", "price_check", "order", "propose_deal",
+  "track_order", "unpaid", "handoff", "language", "question", "other",
+];
+
+const CLASSIFIER_PROMPT = [
+  "You read one WhatsApp message sent by a customer to a small shop in West Africa and say what the customer wants.",
+  'Answer with JSON only: {"intent": "...", "product": "...", "quantity": 1, "offer": 0, "language": ""}.',
+  "intent is exactly one of:",
+  "- greeting: only says hello.",
+  "- thanks: thanks, ok, agreement or goodbye, with no new request.",
+  "- menu: wants to see the catalog or what the shop sells in general.",
+  "- price_check: asks about one specific product (price, stock, size, colour, details) or searches for a kind of product.",
+  "- order: clearly wants to buy now a product they name (\"je prends 2 robes wax\"). A question about how to order is NOT order.",
+  "- propose_deal: haggles or offers their own price.",
+  "- track_order: asks where their order is or about its status.",
+  "- unpaid: asks how much they still owe.",
+  "- handoff: wants to talk to the seller or a human.",
+  "- language: asks the assistant to speak or reply in another language.",
+  "- question: any other question (delivery, payment, opening hours, returns, how Japora works, advice...).",
+  "- other: a complaint, a remark, or anything else.",
+  "product: the product the customer means, without price, quantity or politeness; empty if none. When they point to a product from the earlier messages (\"je la prends\", \"celle-ci\", \"I'll take it\", \"the same in red\"), write that product's name as it appears in the conversation, never a pronoun.",
+  "quantity: how many items, default 1. offer: the price they propose, as a plain number; 0 if none.",
+  "language: only for intent language, the ISO 639-1 code of the language they want (fr, en, ee, yo, ha...).",
+  "Use the earlier messages to understand short follow-ups. Customers write in French, English, Pidgin, Ewe, Mina and other languages, often with typos.",
+].join("\n");
+
+/** Parse the classifier's JSON, dropping anything outside the expected shape. */
+export function parseClassification(raw: string): ClassifiedMessage | null {
+  try {
+    const json = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, "")) as Record<string, unknown>;
+    const intent = String(json.intent || "").trim() as CustomerIntent;
+    if (!CUSTOMER_INTENTS.includes(intent)) return null;
+    const product = typeof json.product === "string" ? json.product.trim().slice(0, 120) : "";
+    const quantity = Number(json.quantity);
+    const offer = Number(json.offer);
+    const language = typeof json.language === "string" ? json.language.trim().toLowerCase().slice(0, 8) : "";
+    return {
+      intent,
+      ...(product ? { product } : {}),
+      ...(Number.isInteger(quantity) && quantity >= 1 && quantity <= 100 ? { quantity } : {}),
+      ...(Number.isFinite(offer) && offer > 0 ? { offer } : {}),
+      ...(intent === "language" && language ? { language } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Understand a customer message with Gemini before the keyword rules: the
+ * keywords misread anything they were not written for ("merci beaucoup" became a
+ * product search, a language switch was unknown). Null when Gemini is not
+ * configured or does not answer; the caller then falls back to the keywords.
+ */
+export async function classifyCustomerMessage(opts: {
+  message: string;
+  history?: ChatTurn[];
+  productNames?: string[];
+  vendorGeminiKey?: string;
+}): Promise<ClassifiedMessage | null> {
+  if (!geminiKey(opts.vendorGeminiKey) || opts.message.trim().length < 2) return null;
+  const names = (opts.productNames || []).slice(0, 60).join(" | ");
+  const raw = await geminiGenerate(
+    {
+      system: CLASSIFIER_PROMPT,
+      contents: geminiChat(
+        `${names ? `Products of this shop: ${names}\n\n` : ""}Customer message: ${opts.message.slice(0, 500)}`,
+        normalizeHistory(opts.history, 6),
+      ),
+      temperature: 0,
+      maxOutputTokens: 120,
+      json: true,
+    },
+    opts.vendorGeminiKey,
+    6000,
+  );
+  return raw ? parseClassification(raw) : null;
 }
 
 export type ImageMatch = { description: string; productIds: string[] };

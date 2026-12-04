@@ -4,6 +4,7 @@ import { formatCurrencyAmount, convertCurrency } from "@/lib/currency";
 import { digitsOnly, waMeLink } from "@/lib/utils";
 import { parseWhatsAppAssistantConfig } from "@/lib/whatsapp-config";
 import { getServerTr } from "@/lib/public-locale";
+import { geminiModels } from "@/lib/llm";
 
 interface ChatMessage {
   role: "user" | "model" | "assistant";
@@ -201,11 +202,9 @@ RÈGLES STRICTES :
     let replyText = "";
     let usedModel = "fallback-smart-assistant";
 
-    // 4. Try Gemini (gemini-2.5-flash first; JAPORA_LLM_MODEL overrides)
+    // 4. Try Gemini (same model list as the WhatsApp bot, see geminiModels)
     if (apiKey && waConfig.aiEnabled !== false) {
-      const candidateModels = [
-        ...new Set([process.env.JAPORA_LLM_MODEL, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]),
-      ].filter((m): m is string => Boolean(m && m.trim()));
+      const candidateModels = geminiModels();
 
       const contents = [
         ...history.slice(-6).map((h: ChatMessage) => ({
@@ -234,6 +233,7 @@ RÈGLES STRICTES :
                 maxOutputTokens: 420,
               },
             }),
+            signal: AbortSignal.timeout(9000),
           });
 
           if (response.ok) {

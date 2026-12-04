@@ -10,6 +10,7 @@ import {
   parseAdCopyResponse,
 } from "@/lib/ad-copy";
 import { findCategory, findRegion } from "@/lib/regions";
+import { geminiModels } from "@/lib/llm";
 import { logger } from "@/lib/logger";
 import { getServerTr } from "@/lib/public-locale";
 
@@ -67,8 +68,7 @@ export async function POST(req: NextRequest) {
   if (!apiKey) return NextResponse.json(fallback);
 
   const prompt = buildAdCopyPrompt(context);
-  const preferredModel = process.env.GEMINI_AD_COPY_MODEL || "gemini-2.5-flash";
-  const models = [...new Set([preferredModel, "gemini-flash-latest"])];
+  const models = geminiModels(process.env.GEMINI_AD_COPY_MODEL);
   for (const model of models) {
     try {
       const response = await fetch(
