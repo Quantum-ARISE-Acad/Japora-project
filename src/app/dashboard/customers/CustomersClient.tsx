@@ -252,7 +252,43 @@ export default function CustomersClient({
         </div>
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-arctic-400/30 bg-white">
+      {/* Phones: one card per customer, so orders, total and last order
+          stay readable instead of being cut off by the 5-column table. */}
+      <ul className="divide-y divide-arctic-400/20 overflow-hidden rounded-xl border border-arctic-400/30 bg-white md:hidden">
+        {visible.length === 0 ? (
+          <li className="px-4 py-6">
+            <AuroraIsoscout
+              variant="customers"
+              title={tr("Aucun client pour le moment", "No customers yet")}
+              body={tr(
+                "Ils apparaîtront automatiquement après la première commande. Partagez votre catalogue : le bot créera une fiche client à chaque nouveau numéro.",
+                "They'll appear automatically after the first order. Share your catalog link and the bot will create a customer record for each new phone number.",
+              )}
+            />
+          </li>
+        ) : (
+          visible.map((r) => (
+            <li key={r.id}>
+              <button
+                type="button"
+                onClick={() => openDrawer(r)}
+                className="flex min-h-[44px] w-full flex-col gap-1 px-4 py-3 text-left hover:bg-arctic-100/55"
+              >
+                <span className="flex w-full items-baseline justify-between gap-3">
+                  <span className="min-w-0 break-words font-medium text-arctic-900">{r.name}</span>
+                  <span className="a-num shrink-0 font-semibold text-arctic-900">{formatMoney(r.totalSpentCents, currency)}</span>
+                </span>
+                <span className="text-xs text-arctic-600">
+                  {r.phone || "—"} · {r.orderCount} {tr("commande", "order")}
+                  {r.orderCount === 1 ? "" : "s"} · {timeAgo(r.lastOrderAt, locale)}
+                </span>
+              </button>
+            </li>
+          ))
+        )}
+      </ul>
+
+      <div className="hidden overflow-x-auto rounded-xl border border-arctic-400/30 bg-white md:block">
         <table className="w-full text-sm">
           <thead className="bg-arctic-100/55 text-left text-xs font-semibold uppercase tracking-wide text-arctic-600">
             <tr>

@@ -164,7 +164,8 @@ export default function ReferralClient({
             />
           </div>
         ) : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto">
+          <table className="w-full whitespace-nowrap text-sm">
             <thead className="bg-arctic-100/55 text-left text-xs uppercase tracking-wide text-arctic-600">
               <tr>
                 <th className="px-5 py-3">{tr("Boutique", "Shop")}</th>
@@ -190,6 +191,7 @@ export default function ReferralClient({
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
     </div>

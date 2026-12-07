@@ -782,13 +782,13 @@ export default function WhatsAppAssistantConfig({
           <p className="rounded-lg bg-aurora-error-bg px-3 py-2 text-sm text-aurora-error-text">{saveError}</p>
         )}
 
-        <div className="flex items-center justify-end gap-3">
+        <div className="flex flex-wrap items-center justify-end gap-3">
           {saveSuccess && (
             <span className="text-xs font-semibold text-signal-text">
               {tr("Configuration enregistrée avec succès !", "Configuration saved successfully!")}
             </span>
           )}
-          <button type="submit" className="btn-primary" disabled={saving}>
+          <button type="submit" className="btn-primary h-auto min-h-[44px] max-w-full whitespace-normal text-center" disabled={saving}>
             {saving
               ? tr("Enregistrement…", "Saving…")
               : tr("Enregistrer la configuration WhatsApp & IA", "Save WhatsApp & AI Configuration")}

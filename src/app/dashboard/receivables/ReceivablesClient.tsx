@@ -142,6 +142,48 @@ export default function ReceivablesClient({
     window.open(waMeLink(phone, body), "_blank", "noreferrer");
   }
 
+  function statusLabel(status: string): string {
+    return tr(
+      ({ OPEN: "En cours", PARTIAL: "Partiellement payée", PAID: "Payée", WRITTEN_OFF: "Annulée" } as Record<string, string>)[status] ?? status,
+      ({ OPEN: "Open", PARTIAL: "Partially paid", PAID: "Paid", WRITTEN_OFF: "Written off" } as Record<string, string>)[status] ?? status,
+    );
+  }
+
+  function dueLabel(iso: string | null): string {
+    return iso ? new Date(iso).toLocaleDateString(locale === "fr" ? "fr-FR" : "en-US", { month: "short", day: "numeric" }) : "—";
+  }
+
+  // The same three actions for the desktop table and the phone cards; on a
+  // phone they get a 44px touch target.
+  function actionsFor(r: Row, touch = false) {
+    if (r.status !== "OPEN" && r.status !== "PARTIAL") return null;
+    const size = touch ? "min-h-[44px] px-3 py-2" : "px-2.5 py-1";
+    return (
+      <>
+        <button
+          onClick={() => sendReminder(r)}
+          className={`shrink-0 whitespace-nowrap rounded-lg border border-arctic-400/30 ${size} text-xs font-semibold text-arctic-800 hover:bg-arctic-100/55`}
+        >
+          {tr("Relancer", "Remind")}
+        </button>
+        <button
+          onClick={() => markPaid(r)}
+          disabled={busy === r.id}
+          className={`shrink-0 whitespace-nowrap rounded-lg bg-gold-fill ${size} text-xs font-semibold text-white hover:bg-gold-fill disabled:opacity-50`}
+        >
+          {tr("Marquer comme payée", "Mark paid")}
+        </button>
+        <button
+          onClick={() => writeOff(r)}
+          disabled={busy === r.id}
+          className={`shrink-0 whitespace-nowrap rounded-lg border border-aurora-error/30 ${size} text-xs font-semibold text-aurora-error-text hover:bg-aurora-error-bg disabled:opacity-50`}
+        >
+          {tr("Annuler la créance", "Write off")}
+        </button>
+      </>
+    );
+  }
+
   return (
     <div className="mx-auto max-w-6xl px-4 py-6">
       <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
@@ -179,7 +221,7 @@ export default function ReceivablesClient({
               key={i}
               className="overflow-hidden rounded-xl border border-arctic-400/30 bg-white"
             >
-              <header className="flex items-center justify-between border-b border-arctic-400/20 bg-arctic-100/55 px-4 py-2">
+              <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-arctic-400/20 bg-arctic-100/55 px-4 py-2">
                 <div>
                   <div className="font-semibold text-arctic-900">{g.name}</div>
                   {g.phone && (
@@ -204,6 +246,33 @@ export default function ReceivablesClient({
                 </div>
               </header>
 
+              {/* Phones: one stacked card per tab, so the three actions stay
+                  on screen instead of being cut off by the 5-column table. */}
+              <ul className="divide-y divide-arctic-400/20 xl:hidden">
+                {g.rows.map((r) => {
+                  const overdue = isOverdue(r.dueDate, r.status);
+                  return (
+                    <li key={r.id} className="space-y-2 px-4 py-3 text-sm">
+                      <div className="flex items-center justify-between gap-3">
+                        <span
+                          className={`whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_BADGE[r.status] || "bg-arctic-200/65 text-arctic-800"}`}
+                        >
+                          {statusLabel(r.status)}
+                        </span>
+                        <span className="a-num font-semibold text-arctic-900">{formatMoney(r.amountCents, currency)}</span>
+                      </div>
+                      <div className={`text-xs ${overdue ? "font-semibold text-aurora-error-text" : "text-arctic-700"}`}>
+                        {tr("Échéance", "Due")} : {dueLabel(r.dueDate)}
+                        {overdue && ` (${tr("en retard", "overdue")})`}
+                      </div>
+                      {r.note && <div className="break-words text-xs text-arctic-600">{r.note}</div>}
+                      <div className="flex flex-wrap gap-2 pt-1">{actionsFor(r, true)}</div>
+                    </li>
+                  );
+                })}
+              </ul>
+
+              <div className="hidden overflow-x-auto xl:block">
               <table className="w-full text-sm">
                 <thead className="text-left text-xs font-semibold uppercase tracking-wide text-arctic-600">
                   <tr>
@@ -221,7 +290,7 @@ export default function ReceivablesClient({
                       <tr key={r.id} className="border-t border-arctic-400/20">
                         <td className="px-4 py-2">
                           <span
-                            className={`rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_BADGE[r.status] || "bg-arctic-200/65 text-arctic-800"}`}
+                            className={`whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_BADGE[r.status] || "bg-arctic-200/65 text-arctic-800"}`}
                           >
                             {tr(
                               ({ OPEN: "En cours", PARTIAL: "Partiellement payée", PAID: "Payée", WRITTEN_OFF: "Annulée" } as Record<string, string>)[r.status] ?? r.status,
@@ -241,30 +310,7 @@ export default function ReceivablesClient({
                         <td className="px-4 py-2 text-arctic-600">{r.note || "—"}</td>
                         <td className="px-4 py-2">
                           <div className="flex flex-wrap justify-end gap-2">
-                            {(r.status === "OPEN" || r.status === "PARTIAL") && (
-                              <>
-                                <button
-                                  onClick={() => sendReminder(r)}
-                                  className="shrink-0 whitespace-nowrap rounded-lg border border-arctic-400/30 px-2.5 py-1 text-xs font-semibold text-arctic-800 hover:bg-arctic-100/55"
-                                >
-                                  {tr("Relancer", "Remind")}
-                                </button>
-                                <button
-                                  onClick={() => markPaid(r)}
-                                  disabled={busy === r.id}
-                                  className="shrink-0 whitespace-nowrap rounded-lg bg-gold-fill px-2.5 py-1 text-xs font-semibold text-white hover:bg-gold-fill disabled:opacity-50"
-                                >
-                                  {tr("Marquer comme payée", "Mark paid")}
-                                </button>
-                                <button
-                                  onClick={() => writeOff(r)}
-                                  disabled={busy === r.id}
-                                  className="shrink-0 whitespace-nowrap rounded-lg border border-aurora-error/30 px-2.5 py-1 text-xs font-semibold text-aurora-error-text hover:bg-aurora-error-bg disabled:opacity-50"
-                                >
-                                  {tr("Annuler la créance", "Write off")}
-                                </button>
-                              </>
-                            )}
+                            {actionsFor(r)}
                           </div>
                         </td>
                       </tr>
@@ -272,6 +318,7 @@ export default function ReceivablesClient({
                   })}
                 </tbody>
               </table>
+              </div>
             </section>
           ))}
         </div>

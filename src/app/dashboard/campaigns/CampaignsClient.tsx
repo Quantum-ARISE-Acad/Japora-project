@@ -1600,8 +1600,10 @@ export default function CampaignsClient({
                   className="rounded-2xl border border-arctic-400/25 bg-white p-5 shadow-2xs transition hover:border-arctic-400/45"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-4">
-                    {/* Left: Product Thumbnail + Campaign Title & Meta IDs */}
-                    <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                    {/* Left: Product Thumbnail + Campaign Title & Meta IDs.
+                        Full width on phones so the buttons wrap below the title
+                        instead of squeezing it to a few letters. */}
+                    <div className="flex w-full min-w-0 items-start gap-3.5 sm:w-auto sm:flex-1">
                       <div className="h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-arctic-200 bg-arctic-100">
                         {prod?.imageUrl ? (
                           // eslint-disable-next-line @next/next/no-img-element
@@ -1619,7 +1621,7 @@ export default function CampaignsClient({
 
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-base font-bold text-arctic-900">
+                          <h3 className="break-words text-base font-bold text-arctic-900">
                             {c.name}
                           </h3>
                           <CampaignStatusBadge status={c.status} />
