@@ -139,7 +139,9 @@ export async function recordInbound(opts: {
         bsuid,
       },
       update: {
-        lastInboundAt: at,
+        // lastInboundAt is deliberately NOT set here — see the guarded bump
+        // below, which refuses to move the window backwards.
+        //
         // A referral overwrites; a plain message leaves the ad attribution
         // alone rather than erasing where the buyer came from.
         ...(hasReferral
@@ -147,6 +149,20 @@ export async function recordInbound(opts: {
           : {}),
         ...(bsuid ? { bsuid } : {}),
       },
+    });
+
+    // The window only ever moves forward.
+    //
+    // Two sources write it now — messages and calls — and Meta does not
+    // promise ordered delivery, so a retried or late webhook can carry an
+    // older timestamp than one already recorded. Writing it unconditionally
+    // would shorten a window that is genuinely open. The error is in the safe
+    // direction (we would pay for a template where free text was allowed),
+    // but a shorter window than Meta's is still the wrong answer, and a
+    // business call's start_time can easily predate a message since.
+    await prisma.buyerWindow.updateMany({
+      where: { vendorId: opts.vendorId, phone, lastInboundAt: { lt: at } },
+      data: { lastInboundAt: at },
     });
   } catch (e) {
     logger.warn("whatsapp.window.record_inbound_failed", {

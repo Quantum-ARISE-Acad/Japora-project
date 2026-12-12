@@ -19,6 +19,7 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
+import { UNDELIVERED_STATUSES } from "@/lib/utils";
 import { prisma } from "./db";
 import { logger } from "./logger";
 import { isValidPhone, normalizePhone } from "./otp";
@@ -665,7 +666,7 @@ export async function dispatchRecoveryCampaign(
       vendorId,
       direction: "OUT",
       contact: preview.phone,
-      status: { notIn: ["failed", "skipped"] },
+      status: { notIn: [...UNDELIVERED_STATUSES] },
       createdAt: { gte: new Date(Date.now() - RECOVERY_WINDOW_MS) },
     },
   });

@@ -559,7 +559,7 @@ model WhatsAppMessage {
   direction String // IN | OUT
   contact   String // phone number
   body      String
-  status    String   @default("stubbed") // stubbed | sent | delivered | read | received | failed | skipped
+  status    String   @default("stubbed") // stubbed | sent | delivered | read | received | failed | skipped | retried | abandoned | simulated
   // Provider message id (Meta wamid) for OUT messages — lets the status webhook
   // match delivery/read receipts back to the row.
   messageId   String?

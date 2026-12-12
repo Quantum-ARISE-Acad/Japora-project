@@ -6,7 +6,9 @@
  * Does three bounded, idempotent jobs:
  *   1. Retry failed outbound WhatsApp sends (transient provider errors) — plain
  *      text only (interactive/template payloads can't be faithfully replayed).
- *      Each failed row is re-sent then marked "retried" so it's tried once.
+ *      Each failed row is re-sent then marked "retried" so it's tried once;
+ *      one the gateway says can never be delivered is marked "abandoned"
+ *      instead, without a send, because retrying it only costs money.
  *   2. Delete expired one-time codes (OtpCode past expiresAt).
  *   3. Delete campaign attribution touches older than the attribution window
  *      (they can no longer credit an order, so they're dead weight).
@@ -20,7 +22,7 @@
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
-import { sendWhatsApp } from "@/lib/whatsapp";
+import { sendWhatsApp, planForBuyer } from "@/lib/whatsapp";
 import { drainOutbox } from "@/lib/bus";
 import { isAuthorizedCron } from "@/lib/cron-auth";
 
@@ -29,7 +31,11 @@ const RETRY_BATCH = 50; // bound the fan-out per run
 const TOUCH_WINDOW_MS = 7 * 24 * 60 * 60 * 1000; // mirrors campaigns.ts
 const OUTBOX_BATCH = 200; // bound the bus drain per run, like every job here
 
-async function retryFailedSends(): Promise<{ retried: number; failedAgain: number }> {
+async function retryFailedSends(): Promise<{
+  retried: number;
+  failedAgain: number;
+  abandoned: number;
+}> {
   const since = new Date(Date.now() - RETRY_LOOKBACK_MS);
   const failed = await prisma.whatsAppMessage.findMany({
     where: {
@@ -46,19 +52,42 @@ async function retryFailedSends(): Promise<{ retried: number; failedAgain: numbe
 
   let retried = 0;
   let failedAgain = 0;
+  let abandoned = 0;
   for (const m of failed) {
     try {
-      // Deliberately NOT routed through sendToBuyer, unlike every other
-      // outbound send. This loop retries rows that are still status "failed",
-      // and a refusal from the gateway writes a NEW row rather than changing
-      // this one — so routing it as-is would add a skipped row on every run
-      // while the original stayed selected, forever.
+      // Ask the gateway BEFORE spending a send.
       //
-      // The real fix is for this loop to mark a row abandoned once the gateway
-      // says it can never be delivered, which changes the retry's own
-      // semantics and belongs in its own change. Until then the behaviour is
-      // unchanged: a message that failed with 131047 is retried as free-form
-      // text and fails again, bounded by RETRY_LOOKBACK_MS and RETRY_BATCH.
+      // This loop only ever replays plain text — the `NOT body startsWith "["`
+      // filter above excludes interactive and template rows, which cannot be
+      // faithfully reconstructed from a stored body. So if free-form text is
+      // not allowed, there is nothing this row can become: no template carries
+      // arbitrary text. Retrying it would fail with the same 131047 it failed
+      // with before, and we would pay Meta for the attempt.
+      //
+      // Such a row is marked `abandoned`, not `retried`. The distinction is
+      // the point: `retried` says we tried again, which would be a lie, and it
+      // hides from the merchant that a message they wrote will never arrive.
+      //
+      // It is checked here rather than by routing through `sendToBuyer`,
+      // because a refusal there persists its own `skipped` row plus a
+      // diagnostic — a second row for a message that already has a failed one,
+      // and a diagnostic the merchant was already shown when it first failed.
+      // `planForBuyer` is the same resolution `sendToBuyer` performs, so the
+      // two cannot disagree about the window.
+      const plan = await planForBuyer({
+        vendorId: m.vendorId,
+        to: m.contact,
+        category: "service",
+      });
+      if (!plan.freeForm) {
+        abandoned++;
+        await prisma.whatsAppMessage.update({
+          where: { id: m.id },
+          data: { status: "abandoned" },
+        });
+        continue;
+      }
+
       // A failed row stores `${body}\n[ERROR: …]` (src/lib/whatsapp.ts), and the
       // `NOT body startsWith "["` filter above does not catch it because the
       // row starts with the message text. So this loop was re-sending Meta's
@@ -78,7 +107,7 @@ async function retryFailedSends(): Promise<{ retried: number; failedAgain: numbe
     // Mark the original as handled so we don't retry it forever.
     await prisma.whatsAppMessage.update({ where: { id: m.id }, data: { status: "retried" } });
   }
-  return { retried, failedAgain };
+  return { retried, failedAgain, abandoned };
 }
 
 async function handle(req: NextRequest) {
@@ -102,6 +131,7 @@ async function handle(req: NextRequest) {
     ok: true,
     retriedSends: sends.retried,
     failedAgain: sends.failedAgain,
+    abandoned: sends.abandoned,
     expiredOtpCodes: expiredOtp.count,
     prunedTouches: oldTouches.count,
     bus,

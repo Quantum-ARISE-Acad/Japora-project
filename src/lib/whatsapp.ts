@@ -757,6 +757,29 @@ export type SendToBuyerResult = {
  * shut. With no template registered the send is refused rather than attempted,
  * and the shop is told why, because an attempt would be dropped by Meta.
  */
+/**
+ * What Meta would let us send this buyer right now, without sending anything.
+ *
+ * Exported for callers that must decide BEFORE they act — the maintenance
+ * retry, which would otherwise re-send text Meta has already refused, and pay
+ * for the attempt. `sendToBuyer` uses the same function, so the two can never
+ * disagree about a buyer's window.
+ */
+export async function planForBuyer(opts: {
+  vendorId: string;
+  to: string;
+  category: MessageCategory;
+  overridePhoneNumberId?: string;
+}): Promise<SendPlan> {
+  const creds = await resolveVendorCloudCredentials(opts.vendorId);
+  return resolveSendPlan({
+    vendorId: opts.vendorId,
+    phone: opts.to,
+    category: opts.category,
+    numberKey: numberKeyFor(opts.vendorId, opts.overridePhoneNumberId || creds.phoneNumberId),
+  });
+}
+
 export async function sendToBuyer(msg: {
   vendorId: string;
   to: string;

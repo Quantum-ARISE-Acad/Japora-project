@@ -818,3 +818,228 @@ describe("a buyer who says stop is not sent promotions anyway", () => {
     assert.equal(customerMarketingConsentGranted(after!), true);
   });
 });
+
+describe("a buyer who rings the shop instead of typing", () => {
+  const callPayload = (calls: unknown[]) =>
+    new Request("http://localhost/api/whatsapp/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        object: "whatsapp_business_account",
+        entry: [
+          {
+            changes: [
+              {
+                field: "calls",
+                value: { metadata: { phone_number_id: "pnid-call" }, calls },
+              },
+            ],
+          },
+        ],
+      }),
+    }) as never;
+
+  test("a user-initiated call opens the window", async () => {
+    // "When a WhatsApp user messages you or calls you, a 24-hour timer called
+    // a customer service window starts" — and for calls specifically,
+    // "regardless of if you accept the call or not".
+    const { POST } = await import("../src/app/api/whatsapp/webhook/route");
+    const shop = await vendor();
+    const caller = "22890555001";
+    await prisma.customer.create({
+      data: { vendorId: shop.id, name: "Appelant", phone: caller },
+    });
+
+    const before = await describeWindow(shop.id, caller);
+    assert.equal(before, null, "no window before the call");
+
+    await POST(
+      callPayload([
+        {
+          id: "wacid.CALL1",
+          from: caller,
+          event: "connect",
+          direction: "USER_INITIATED",
+          timestamp: String(Math.floor((Date.now() - 60_000) / 1000)),
+        },
+      ]),
+    );
+
+    const after = await describeWindow(shop.id, caller);
+    assert.ok(after, "the call opened a window");
+    const plan = await resolveSendPlan({
+      vendorId: shop.id,
+      phone: caller,
+      category: "service",
+      numberKey: numberKeyFor(shop.id, null),
+    });
+    assert.equal(plan.freeForm, true, "so we may answer in plain text");
+  });
+
+  test("a call WE placed that nobody answered opens nothing", async () => {
+    // Only a call the buyer accepts counts. An unanswered outbound call still
+    // sends terminate with status COMPLETED — "Even unanswered calls are
+    // considered completed but will not have a start_time" — so start_time,
+    // not status, is what separates the two.
+    const { POST } = await import("../src/app/api/whatsapp/webhook/route");
+    const shop = await vendor();
+    const callee = "22890555002";
+    await prisma.customer.create({
+      data: { vendorId: shop.id, name: "Non répondu", phone: callee },
+    });
+
+    await POST(
+      callPayload([
+        {
+          id: "wacid.CALL2",
+          to: callee,
+          from: callee,
+          event: "terminate",
+          direction: "BUSINESS_INITIATED",
+          status: "COMPLETED",
+          timestamp: String(Math.floor(Date.now() / 1000)),
+        },
+      ]),
+    );
+
+    assert.equal(await describeWindow(shop.id, callee), null, "no window");
+  });
+
+  test("but one they picked up does", async () => {
+    const { POST } = await import("../src/app/api/whatsapp/webhook/route");
+    const shop = await vendor();
+    const callee = "22890555003";
+    await prisma.customer.create({
+      data: { vendorId: shop.id, name: "Répondu", phone: callee },
+    });
+
+    await POST(
+      callPayload([
+        {
+          id: "wacid.CALL3",
+          from: callee,
+          event: "terminate",
+          direction: "BUSINESS_INITIATED",
+          status: "COMPLETED",
+          start_time: String(Math.floor((Date.now() - 120_000) / 1000)),
+          timestamp: String(Math.floor(Date.now() / 1000)),
+        },
+      ]),
+    );
+
+    assert.ok(await describeWindow(shop.id, callee), "the accepted call opened it");
+  });
+
+  test("a caller with no number is found by their BSUID", async () => {
+    // `from` is omitted for a user who has adopted a username. The BSUID the
+    // message path stores on Customer is the only way back to them.
+    const { POST } = await import("../src/app/api/whatsapp/webhook/route");
+    const shop = await vendor();
+    const hidden = "22890555004";
+    await prisma.customer.create({
+      data: { vendorId: shop.id, name: "Sans numéro", phone: hidden, bsuid: "BSUID-XYZ" },
+    });
+
+    await POST(
+      callPayload([
+        {
+          id: "wacid.CALL4",
+          event: "connect",
+          direction: "USER_INITIATED",
+          from_user_id: "BSUID-XYZ",
+          timestamp: String(Math.floor(Date.now() / 1000)),
+        },
+      ]),
+    );
+
+    assert.ok(await describeWindow(shop.id, hidden), "resolved by BSUID");
+  });
+
+  test("a late webhook never shortens a window that is open", async () => {
+    // Meta does not promise ordered delivery, and a business call's start_time
+    // can predate a message that arrived since. Writing it unconditionally
+    // would move the window backwards.
+    const { POST } = await import("../src/app/api/whatsapp/webhook/route");
+    const shop = await vendor();
+    const buyer = "22890555005";
+    await prisma.customer.create({
+      data: { vendorId: shop.id, name: "Hors ordre", phone: buyer },
+    });
+
+    await recordInbound({ vendorId: shop.id, phone: buyer, at: new Date() });
+    const fresh = (await describeWindow(shop.id, buyer))!.lastInboundAt;
+
+    await POST(
+      callPayload([
+        {
+          id: "wacid.CALL5",
+          from: buyer,
+          event: "connect",
+          direction: "USER_INITIATED",
+          timestamp: String(Math.floor((Date.now() - 20 * 3_600_000) / 1000)),
+        },
+      ]),
+    );
+
+    const after = (await describeWindow(shop.id, buyer))!.lastInboundAt;
+    assert.equal(after.getTime(), fresh.getTime(), "the older call did not win");
+  });
+});
+
+describe("the maintenance retry stops paying for messages that cannot arrive", () => {
+  test("an undeliverable failure is abandoned, not retried", async () => {
+    // The retry only ever replays plain text, and no template carries
+    // arbitrary text — so when the window is shut there is nothing this row
+    // can become. Retrying it buys the same 131047 twice.
+    const { GET } = await import("../src/app/api/cron/maintenance/route");
+    const { NextRequest } = await import("next/server");
+
+    const shop = await vendor();
+    const buyer = "22890666001";
+    // No inbound at all: the window has never been open for this buyer.
+    const row = await prisma.whatsAppMessage.create({
+      data: {
+        vendorId: shop.id,
+        direction: "OUT",
+        contact: buyer,
+        body: "Votre commande est prête.\n[ERROR: Code 131047: out of window]",
+        status: "failed",
+      },
+    });
+
+    const previous = process.env.CRON_SECRET;
+    process.env.CRON_SECRET = "test-cron-secret";
+    try {
+      const res = await GET(
+        new NextRequest("http://localhost/api/cron/maintenance", {
+          headers: { "x-cron-key": "test-cron-secret" },
+        }),
+      );
+      const report = await res.json();
+      assert.ok(report.abandoned >= 1, `expected an abandonment, got ${JSON.stringify(report)}`);
+    } finally {
+      if (previous === undefined) delete process.env.CRON_SECRET;
+      else process.env.CRON_SECRET = previous;
+    }
+
+    const after = await prisma.whatsAppMessage.findUnique({ where: { id: row.id } });
+    assert.equal(after?.status, "abandoned", "and it says so, rather than claiming a retry");
+
+    // Nothing new was sent to that buyer.
+    const outbound = await prisma.whatsAppMessage.count({
+      where: { vendorId: shop.id, contact: buyer, direction: "OUT" },
+    });
+    assert.equal(outbound, 1, "no second row, and no second send");
+  });
+
+  test("and an abandoned row does not count as the buyer having been told", async () => {
+    // The dedupe asks "did this reach them?". An abandoned message did not, so
+    // it must not suppress the receipt — the same fail-open the body-prefix
+    // guard had, one status later.
+    const { UNDELIVERED_STATUSES } = await import("../src/lib/utils");
+    assert.ok(
+      UNDELIVERED_STATUSES.includes("abandoned"),
+      "abandoned belongs with failed and skipped",
+    );
+  });
+});

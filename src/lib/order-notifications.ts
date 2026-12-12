@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
-import { formatMoney, digitsOnly } from "@/lib/utils";
+import { formatMoney, digitsOnly, UNDELIVERED_STATUSES } from "@/lib/utils";
 import { sendToBuyer } from "@/lib/whatsapp";
 
 const BUYER_PREFIX = "✅ *Paiement reçu";
@@ -47,7 +47,7 @@ export async function notifyOrderPaid(orderId: string, via?: string): Promise<vo
     if (!order) return;
 
     const sent = await prisma.whatsAppMessage.findMany({
-      where: { orderId, direction: "OUT", status: { notIn: ["failed", "skipped"] } },
+      where: { orderId, direction: "OUT", status: { notIn: [...UNDELIVERED_STATUSES] } },
       select: { contact: true },
     });
     const alreadyTold = (phone: string) => {
