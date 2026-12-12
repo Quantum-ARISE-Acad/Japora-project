@@ -133,6 +133,18 @@ describe("a lost response does not become a second order", () => {
     assert.equal(second.orderId, first.orderId, "the retry is the same order");
     assert.equal(second.replay, true, "and says so");
 
+    // The replay has to answer with the SAME shape as the first response. The
+    // client reads `data.totalCents` to show the amount and to build the
+    // payment link, so a reply carrying only the id leaves the buyer looking
+    // at an empty total on the one path that exists for the buyer whose
+    // connection dropped.
+    assert.equal(second.totalCents, first.totalCents, "the replay carries the total");
+    assert.equal(
+      second.deliveryFeeCents,
+      first.deliveryFeeCents,
+      "and the delivery fee",
+    );
+
     const orders = await prisma.order.count({ where: { vendorId: vendor.id } });
     assert.equal(orders, 1, "one order, not two");
 
@@ -160,5 +172,101 @@ describe("a lost response does not become a second order", () => {
     );
     const body = await res.json();
     assert.ok(body.orderId, JSON.stringify(body));
+  });
+});
+
+describe("one shop's idempotency key cannot reach another's", () => {
+  test("the same key in two shops places two orders", async () => {
+    // The key arrives in the body of a public endpoint. Scoped globally, a
+    // caller reusing one value across shops would have the second shop's
+    // order resolve to the FIRST shop's order — handing back an id from a
+    // different vendor, or failing outright.
+    const { POST } = await import("../src/app/api/orders/route");
+    const one = await shopWithOneUnit(3);
+    const two = await shopWithOneUnit(3);
+    const key = "shared-key-across-two-shops";
+
+    const place = (shop: typeof one) =>
+      POST(
+        new Request("http://localhost/api/orders", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            shopSlug: shop.vendor.shopSlug,
+            customerName: "Dela",
+            customerPhone: "22890555111",
+            paymentMethod: "cash",
+            idempotencyKey: key,
+            items: [{ productId: shop.product.id, qty: 1 }],
+          }),
+        }) as never,
+      );
+
+    const a = await (await place(one)).json();
+    const b = await (await place(two)).json();
+
+    assert.ok(a.orderId, JSON.stringify(a));
+    assert.ok(b.orderId, JSON.stringify(b));
+    assert.notEqual(b.orderId, a.orderId, "two shops, two orders");
+    assert.notEqual(b.replay, true, "the second shop is not a replay of the first");
+
+    const inTwo = await prisma.order.findFirst({ where: { vendorId: two.vendor.id } });
+    assert.equal(inTwo?.id, b.orderId, "and it belongs to the shop that was asked");
+  });
+});
+
+describe("the two claim modes, which is what keeps cancel and un-cancel paired", () => {
+  // The un-cancel branch of PATCH /api/orders/[id] needs an authenticated
+  // request scope, so it is not reachable from here; what IS reachable is the
+  // invariant it depends on. The cancel branch gives back the full ordered
+  // quantity, so the un-cancel must take the full quantity or none. Taking
+  // "whatever is on the shelf" would mean un-cancelling an order of 3 against
+  // a shelf of 1 takes 1, and cancelling it again hands back 3 — two units
+  // invented by a toggle.
+  test("all-or-nothing refuses rather than taking a part", async () => {
+    const { claimStock } = await import("../src/lib/catalog-events");
+    const { product } = await shopWithOneUnit(1);
+
+    const claim = await claimStock(prisma, product.id, 3);
+    assert.equal(claim.claimed, false, "3 cannot come off a shelf of 1");
+    assert.equal(claim.decrementedBy, 0, "so nothing comes off");
+
+    const after = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+    assert.equal(after.stock, 1, "and the shelf is untouched");
+  });
+
+  test("all-or-nothing takes the whole amount when it fits", async () => {
+    const { claimStock } = await import("../src/lib/catalog-events");
+    const { product } = await shopWithOneUnit(5);
+
+    const claim = await claimStock(prisma, product.id, 3);
+    assert.equal(claim.claimed, true);
+    assert.equal(claim.decrementedBy, 3);
+    assert.equal(claim.stockAfter, 2);
+  });
+
+  test("partial mode takes what is there, and never less than zero", async () => {
+    // The deal paths use this: the vendor has already agreed the price, so the
+    // accept must not fail — but it must not overdraw either.
+    const { claimStock } = await import("../src/lib/catalog-events");
+    const { product } = await shopWithOneUnit(1);
+
+    const claim = await claimStock(prisma, product.id, 3, { partial: true });
+    assert.equal(claim.claimed, true, "the accept is not refused");
+    assert.equal(claim.decrementedBy, 1, "but only what was there comes off");
+    assert.equal(claim.stockAfter, 0);
+
+    const again = await claimStock(prisma, product.id, 3, { partial: true });
+    assert.equal(again.decrementedBy, 0, "an empty shelf yields nothing");
+    assert.equal(again.stockAfter, 0, "rather than going negative");
+  });
+
+  test("a claim of zero reads the shelf without touching it", async () => {
+    const { claimStock } = await import("../src/lib/catalog-events");
+    const { product } = await shopWithOneUnit(4);
+    const claim = await claimStock(prisma, product.id, 0);
+    assert.equal(claim.claimed, true);
+    assert.equal(claim.decrementedBy, 0);
+    assert.equal(claim.stockAfter, 4);
   });
 });

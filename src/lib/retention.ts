@@ -23,8 +23,27 @@
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 
-/** "kept 12 months … then hard-deleted", as the dialog puts it. */
+/**
+ * "kept 12 months … then hard-deleted", as the dialog puts it — and twelve
+ * calendar months, not 365 days.
+ *
+ * The difference is one day across a span containing 29 February, and the day
+ * falls the wrong way: 365 days is SHORTER than the twelve months promised, so
+ * a flat constant would delete a leap-year tombstone a day early. Calendar
+ * arithmetic is also what a reader of the dialog would compute, which is the
+ * standard the sentence has to meet.
+ *
+ * RETENTION_MS is kept as the nominal window for anything that wants a rough
+ * duration; `retentionCutoff` is what decides whether a row is due.
+ */
 export const RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
+
+/** The instant a tombstone must predate to be due for deletion. */
+export function retentionCutoff(now: Date = new Date()): Date {
+  const cutoff = new Date(now.getTime());
+  cutoff.setUTCMonth(cutoff.getUTCMonth() - 12);
+  return cutoff;
+}
 
 /** Bound the work per run; a backlog drains over successive nights. */
 const PURGE_BATCH = 20;
@@ -34,7 +53,7 @@ export async function purgeExpiredTombstones(now: Date = new Date()): Promise<{
   vendorIds: string[];
   remaining: number;
 }> {
-  const cutoff = new Date(now.getTime() - RETENTION_MS);
+  const cutoff = retentionCutoff(now);
 
   const due = await prisma.vendor.findMany({
     where: { deletedAt: { not: null, lt: cutoff } },

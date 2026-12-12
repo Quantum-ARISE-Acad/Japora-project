@@ -22,9 +22,14 @@ export async function recordVendorDiagnostic(
   try {
     const v = await prisma.vendor.findUnique({
       where: { id: vendorId },
-      select: { uiPrefs: true },
+      select: { uiPrefs: true, deletedAt: true },
     });
     if (!v) return;
+    // A closed account's uiPrefs is cleared on purpose — it held the vendor's
+    // Gemini API key. Writing a diagnostic back would rebuild the object on a
+    // tombstoned row, which is the opposite of closing an account; the row is
+    // kept for disputes, not to keep collecting.
+    if (v.deletedAt) return;
     const prefs =
       v.uiPrefs && typeof v.uiPrefs === "object" && !Array.isArray(v.uiPrefs)
         ? { ...(v.uiPrefs as Record<string, unknown>) }

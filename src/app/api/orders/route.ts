@@ -10,7 +10,7 @@ import { computeDeposit } from "@/lib/preorder";
 import * as affiliate from "@/lib/affiliate";
 import { attributeOrder } from "@/lib/campaigns";
 import { enqueue, kickDrain } from "@/lib/bus";
-import { crossedToZero, stockDepleted } from "@/lib/catalog-events";
+import { crossedToZero, stockDepleted, claimStock } from "@/lib/catalog-events";
 import { normalizePhone, isValidPhone } from "@/lib/otp";
 import { sendEmail } from "@/lib/email";
 import { buyerOrderConfirmationEmail } from "@/lib/email-templates";
@@ -168,11 +168,23 @@ export async function POST(req: NextRequest) {
       : null;
   if (idempotencyKey) {
     const already = await prisma.order.findUnique({
-      where: { idempotencyKey },
-      select: { id: true, vendorId: true },
+      where: { vendorId_idempotencyKey: { vendorId: vendor.id, idempotencyKey } },
+      // The replay has to answer with the SAME shape as a fresh order. It used
+      // to return only the id, and the client reads `data.totalCents` to show
+      // the amount and to build the payment link — so a retry displayed an
+      // empty total and reported a zero-value order to telemetry. The retry is
+      // the path that exists for the buyer whose connection dropped; it cannot
+      // be the path that shows them nothing.
+      select: { id: true, totalCents: true, deliveryFeeCents: true },
     });
-    if (already && already.vendorId === vendor.id) {
-      return NextResponse.json({ ok: true, orderId: already.id, replay: true });
+    if (already) {
+      return NextResponse.json({
+        ok: true,
+        orderId: already.id,
+        totalCents: already.totalCents,
+        deliveryFeeCents: already.deliveryFeeCents,
+        replay: true,
+      });
     }
   }
 
@@ -271,11 +283,8 @@ export async function POST(req: NextRequest) {
       // decide: the row is matched and decremented, or it is not matched at
       // all. The loser gets count = 0 and the whole transaction is rolled
       // back, order included, so nothing half-exists.
-      const claimed = await tx.product.updateMany({
-        where: { id: li.productId, stock: { gte: li.quantity } },
-        data: { stock: { decrement: li.quantity } },
-      });
-      if (claimed.count === 0) {
+      const claim = await claimStock(tx, li.productId, li.quantity);
+      if (!claim.claimed) {
         throw new OutOfStockError(li.productName);
       }
       // `updateMany` returns a count, not the row, so the post-value is read
@@ -333,18 +342,36 @@ export async function POST(req: NextRequest) {
     // and both try to insert; the unique index lets exactly one through. The
     // loser is not an error — the order it wanted exists.
     if (idempotencyKey && typeof e === "object" && e !== null && "code" in e && e.code === "P2002") {
-      return { duplicateKey: idempotencyKey } as const;
+      // Only OUR constraint. `target` names the index, and the two providers
+      // spell it differently — SQLite returns a string like
+      // "Order.idempotencyKey", Postgres an array of column names — so both
+      // shapes are checked. Without this, a unique violation on any other
+      // column would be answered as a replay of an order that was never
+      // written, and the real error would never reach the log.
+      const target = (e as { meta?: { target?: unknown } }).meta?.target;
+      const names = Array.isArray(target) ? target.join(",") : String(target ?? "");
+      if (names.includes("idempotencyKey")) {
+        return { duplicateKey: idempotencyKey } as const;
+      }
     }
     throw e;
   });
 
   if ("duplicateKey" in order) {
     const existing = await prisma.order.findUnique({
-      where: { idempotencyKey: order.duplicateKey },
-      select: { id: true },
+      where: {
+        vendorId_idempotencyKey: { vendorId: vendor.id, idempotencyKey: order.duplicateKey },
+      },
+      select: { id: true, totalCents: true, deliveryFeeCents: true },
     });
     if (existing) {
-      return NextResponse.json({ ok: true, orderId: existing.id, replay: true });
+      return NextResponse.json({
+        ok: true,
+        orderId: existing.id,
+        totalCents: existing.totalCents,
+        deliveryFeeCents: existing.deliveryFeeCents,
+        replay: true,
+      });
     }
     return NextResponse.json(
       { error: tr("Impossible de passer la commande.", "Could not place the order.") },

@@ -300,10 +300,14 @@ export function stockDepleted(
  * would be wrong. The previous value has to be knowable, and where it is
  * knowable differs by call site:
  *
- * **The decrement sites** — there are six, across five files: `POST
+ * **The decrement sites** — six of them, across four files: `POST
  * /api/orders`, the deal-accept and un-cancel branches of `PATCH
- * /api/orders/[id]`, `POST /api/whatsapp/flow`, and two in the bot — do not
- * need to read it. `prisma.product.update({ data: { stock: { decrement: n } } })` returns the
+ * /api/orders/[id]`, `POST /api/whatsapp/flow`, and two in `lib/bot.ts` — do
+ * not need to read it.
+ *
+ * Only three of the six announce a depletion: the checkout, the un-cancel and
+ * the Flow. The bot's two and the deal-accept do not, and that is a gap rather
+ * than a decision — a shelf emptied by a bot order is just as empty. `prisma.product.update({ data: { stock: { decrement: n } } })` returns the
  * row *after* the atomic decrement, inside the transaction, and
  * `after === 0` with `n > 0` means `before === n > 0` — the boundary was crossed
  * by this call and by no other, because two concurrent decrements cannot both

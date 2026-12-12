@@ -607,8 +607,8 @@ export default function HowToUseClient() {
             </span>
             <h2 className="a-headline-lg mt-1 text-arctic-900">
               {tr(
-                "Comment Japora vous fait gagner 3 heures par jour",
-                "How Japora saves you 3 hours every single day"
+                "Ce que Japora fait pendant que vous vendez",
+                "What Japora does while you are selling"
               )}
             </h2>
           </div>

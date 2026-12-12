@@ -294,8 +294,6 @@ export default function LandingClient({
                 {[
                   { name: "T-Money", region: "Togocom" },
                   { name: "Flooz", region: "Moov" },
-                  { name: "Celtiis", region: "Togo" },
-                  { name: "MTN MoMo", region: tr("Mobile Money", "Mobile Money") },
                   { name: "Visa / Mastercard", region: tr("Carte", "Card") },
                   { name: tr("À la livraison", "On delivery"), region: tr("Espèces", "Cash") },
                 ].map((p) => (
@@ -348,10 +346,10 @@ export default function LandingClient({
                   },
                   {
                     icon: "wallet" as SaasIconName,
-                    title: tr("Le paiement reste dans le fil", "Payment stays in the thread"),
+                    title: tr("Le lien de paiement arrive dans le fil", "The payment link arrives in the thread"),
                     body: tr(
-                      "T-Money, Flooz, Celtiis. Pas de redirection, pas de lien perdu dans dix messages.",
-                      "T-Money, Flooz, Celtiis. No redirect, no link lost ten messages up."
+                      "T-Money ou Flooz. Un seul lien, envoyé dans la conversation, et la confirmation revient au même endroit.",
+                      "T-Money or Flooz. One link, sent in the chat, and the confirmation comes back to the same place."
                     ),
                   },
                   {
@@ -627,10 +625,6 @@ export default function LandingClient({
             </div>
           </div>
         </section>
-
-        {/* ============================================================
-         * 6. MERCHANT STORIES
-         * ============================================================ */}
 
         {/* ============================================================
          * 7. SHOPS ALREADY SELLING

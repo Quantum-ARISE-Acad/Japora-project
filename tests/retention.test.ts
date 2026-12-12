@@ -2,11 +2,22 @@ import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { prisma } from "../src/lib/db";
-import { purgeExpiredTombstones, RETENTION_MS } from "../src/lib/retention";
+import { purgeExpiredTombstones, retentionCutoff } from "../src/lib/retention";
 
 after(async () => {
   await prisma.$disconnect();
 });
+
+/**
+ * A `deletedAt` the given number of days past due (negative = not yet due),
+ * measured against the cutoff the code actually applies. Deriving it this way
+ * is the point: a fixture built from a flat 365-day constant lands on the
+ * boundary once the window crosses a 29 February, and the suite starts
+ * depending on the date it is run.
+ */
+function pastDue(days: number): Date {
+  return new Date(retentionCutoff().getTime() - days * 86_400_000);
+}
 
 async function tombstoned(deletedAt: Date | null) {
   const tag = randomUUID();
@@ -23,14 +34,12 @@ async function tombstoned(deletedAt: Date | null) {
   });
 }
 
-const ago = (ms: number) => new Date(Date.now() - ms);
-
 describe("the twelve months the dialog promises", () => {
   test("a tombstone past twelve months is actually deleted", async () => {
     // The dialog says data is "kept in a tombstone for 12 months to honour
     // disputes, then hard-deleted". The first two clauses were implemented;
     // this is the third, which was implemented nowhere.
-    const shop = await tombstoned(ago(RETENTION_MS + 86_400_000));
+    const shop = await tombstoned(pastDue(1));
     const customer = await prisma.customer.create({
       data: { vendorId: shop.id, name: "Akossiwa", phone: "22890111222" },
     });
@@ -63,10 +72,25 @@ describe("the twelve months the dialog promises", () => {
   test("a tombstone inside twelve months is left alone", async () => {
     // The retention period is the point of the promise — it exists so a
     // dispute can still be honoured. Purging early would break it.
-    const shop = await tombstoned(ago(RETENTION_MS - 86_400_000));
+    const shop = await tombstoned(pastDue(-1));
     const result = await purgeExpiredTombstones();
     assert.equal(result.vendorIds.includes(shop.id), false, "not due yet");
     assert.ok(await prisma.vendor.findUnique({ where: { id: shop.id } }), "still there");
+  });
+
+  test("the window is twelve calendar months, not 365 days", () => {
+    // These differ by a day across any span containing 29 February, and the
+    // day falls the wrong way: 365 days is SHORTER than twelve months, so a
+    // flat constant deletes a leap-year tombstone before the promise is up.
+    const leap = new Date("2028-06-01T00:00:00Z");
+    const calendar = retentionCutoff(leap);
+    assert.equal(calendar.toISOString().slice(0, 10), "2027-06-01");
+
+    const flat = new Date(leap.getTime() - 365 * 86_400_000);
+    assert.ok(
+      calendar.getTime() < flat.getTime(),
+      "the calendar cutoff must keep a row at least as long as 365 days does",
+    );
   });
 
   test("a live account is never touched", async () => {
@@ -81,7 +105,7 @@ describe("the twelve months the dialog promises", () => {
     // at all, holding a buyer's phone number and the last thing they wrote. A
     // plain vendor.delete() leaves them standing — a row with personal data
     // and nothing left to connect it to a person, which is not deleted.
-    const shop = await tombstoned(ago(RETENTION_MS + 86_400_000));
+    const shop = await tombstoned(pastDue(1));
     const negotiation = await prisma.negotiation.create({
       data: { vendorId: shop.id, contact: "22890333444", productId: "p-gone" },
     });
@@ -125,7 +149,7 @@ describe("the twelve months the dialog promises", () => {
     // EmailMessage and BotEvent are `onDelete: SetNull`, so deleting the
     // vendor would leave them holding an email address, a subject and a body
     // with nothing left to connect them to a person. That is not deleted.
-    const shop = await tombstoned(ago(RETENTION_MS + 86_400_000));
+    const shop = await tombstoned(pastDue(1));
     const email = await prisma.emailMessage.create({
       data: {
         vendorId: shop.id,
@@ -155,8 +179,8 @@ describe("the twelve months the dialog promises", () => {
   test("one stuck vendor does not suspend the promise for the queue behind it", async () => {
     // A single row that will not delete must not hold up every account behind
     // it, or the promise quietly stops being kept for everybody.
-    const a = await tombstoned(ago(RETENTION_MS + 2 * 86_400_000));
-    const b = await tombstoned(ago(RETENTION_MS + 86_400_000));
+    const a = await tombstoned(pastDue(2));
+    const b = await tombstoned(pastDue(1));
     const result = await purgeExpiredTombstones();
     assert.ok(result.vendorIds.includes(a.id) && result.vendorIds.includes(b.id));
     assert.equal(result.purged >= 2, true);
