@@ -5,7 +5,7 @@ import { upsertFromOrder } from "@/lib/customers";
 import { buildCheckoutFlowJson, type FlowCompletion } from "@/lib/flow";
 import { attributeOrder } from "@/lib/campaigns";
 import { enqueue, kickDrain } from "@/lib/bus";
-import { crossedToZero, stockDepleted } from "@/lib/catalog-events";
+import { crossedToZero, stockDepleted, claimStock } from "@/lib/catalog-events";
 import { getServerTr } from "@/lib/public-locale";
 
 /**
@@ -137,12 +137,15 @@ export async function POST(req: NextRequest) {
     // `decrementedBy` is captured rather than assumed: a pre-order against an
     // empty shelf decrements by zero, and a zero-sized write landing on zero is
     // not a depletion — the shelf emptied earlier and was announced then.
-    const decrementedBy = Math.min(qty, product.stock);
-    const after = await tx.product.update({
-      where: { id: product.id },
-      data: { stock: { decrement: decrementedBy } },
-    });
-    if (crossedToZero({ decrementedBy, stockAfter: after.stock })) {
+    // `Math.min(qty, product.stock)` clamped against a snapshot read outside
+    // this transaction, so two concurrent flows each computed min(1, 1) = 1
+    // and both decremented — the same race as the checkout route, one file
+    // over. `claimStock` does the clamping in the UPDATE instead, so the
+    // pre-order semantics below survive and the row cannot go negative.
+    const claim = await claimStock(tx, product.id, qty, { partial: true });
+    const decrementedBy = claim.decrementedBy;
+    const after = await tx.product.findUniqueOrThrow({ where: { id: product.id } });
+    if (crossedToZero({ decrementedBy, stockAfter: claim.stockAfter })) {
       await enqueue(
         tx,
         stockDepleted(after, { id: vendorId }, {

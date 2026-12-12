@@ -81,8 +81,8 @@ export default function TermsPage() {
             >
               <p>
                 {tr(
-                  "Japora facilite la création de commandes et les encaissements via WhatsApp et les solutions Mobile Money locales (T-Money, Flooz, Wave, Orange Money, MTN MoMo, M-Pesa).",
-                  "Japora facilitates order creation and collections via WhatsApp and local Mobile Money rails (T-Money, Flooz, Wave, Orange Money, MTN MoMo, M-Pesa)."
+                  "Japora facilite la création de commandes et les encaissements via WhatsApp et les solutions Mobile Money locales (T-Money, Flooz, MTN MoMo, Celtiis), par carte bancaire, ou à la livraison.",
+                  "Japora facilitates order creation and collections via WhatsApp and local Mobile Money rails (T-Money, Flooz, MTN MoMo, Celtiis), by bank card, or on delivery."
                 )}
               </p>
             </Section>

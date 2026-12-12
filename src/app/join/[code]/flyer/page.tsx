@@ -44,7 +44,7 @@ export default async function FlyerPage({ params }: { params: Promise<{ code: st
   const benefits = [
     ["Ton catalogue", "Photos, prix, stock — partagé en un lien."],
     ["Le robot répond", "« C’est combien ? » — jour et nuit, automatiquement."],
-    ["Paiement dans le chat", "T-Money, Flooz, Moov, Orange — le client paie sur place."],
+    ["Paiement dans le chat", "T-Money, Flooz, Celtiis, carte — le client paie sur place."],
     ["Gratuit pour commencer", "Tu paies seulement quand tu vends."],
   ];
 

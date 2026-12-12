@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { advertisedWallets } from "@/lib/payments/wallets";
 import { REGIONS, CATEGORIES } from "@/lib/regions";
 import { usePublicLang } from "@/components/PublicLanguageProvider";
 import { CategoryIcon } from "@/components/ui/SaasIcons";
@@ -93,7 +94,7 @@ export default function PublicFooter() {
               )}
             </p>
             <div className="flex flex-wrap gap-1.5 pt-1">
-              {["T-Money", "Flooz", "Wave", "Orange Money", "MTN MoMo", "CinetPay"].map((rail) => (
+              {advertisedWallets("XOF").map((rail) => (
                 <span
                   key={rail}
                   className="rounded-shape-sm border border-arctic-300/60 bg-arctic-50 px-2 py-0.5 text-[10px] font-semibold text-arctic-700"

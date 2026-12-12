@@ -4,7 +4,7 @@ import { getCurrentVendor } from "@/lib/auth";
 import { formatMoney, isOrderStatus } from "@/lib/utils";
 import { evaluateAndGrant } from "@/lib/trust";
 import { enqueue, kickDrain } from "@/lib/bus";
-import { crossedToZero, stockDepleted } from "@/lib/catalog-events";
+import { crossedToZero, stockDepleted, claimStock } from "@/lib/catalog-events";
 import { recordConfirmedOrder } from "@/lib/funnel";
 import { sendWhatsApp, sendWhatsAppInteractive, sendWhatsAppTemplate } from "@/lib/whatsapp";
 import { parseWhatsAppAssistantConfig } from "@/lib/whatsapp-config";
@@ -137,10 +137,13 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     if (isDealOrder && order.status === "NEW" && newStatus === "CONFIRMED") {
       for (const it of order.items) {
         if (it.productId) {
-          await tx.product.update({
-            where: { id: it.productId },
-            data: { stock: { decrement: it.quantity } },
-          });
+          // This had no stock guard at all — not even a stale one — so
+          // accepting any deal drove the row straight past zero. `partial`
+          // because the vendor has already agreed this price with the buyer:
+          // the accept must not fail, it must not take units that are not
+          // there, and whether the remainder becomes a rejection or a
+          // backorder is a product decision nobody has made yet.
+          await claimStock(tx, it.productId, it.quantity, { partial: true });
         }
       }
     } else if (willCancel && !wasCancelled && !(isDealOrder && order.status === "NEW")) {
@@ -155,11 +158,10 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     } else if (!willCancel && wasCancelled) {
       for (const it of order.items) {
         if (it.productId) {
-          const after = await tx.product.update({
-            where: { id: it.productId },
-            data: { stock: { decrement: it.quantity } },
-          });
-          if (crossedToZero({ decrementedBy: it.quantity, stockAfter: after.stock })) {
+          const claim = await claimStock(tx, it.productId, it.quantity, { partial: true });
+          // The depletion event needs the product row, not just the count.
+          const after = await tx.product.findUniqueOrThrow({ where: { id: it.productId } });
+          if (crossedToZero({ decrementedBy: claim.decrementedBy, stockAfter: claim.stockAfter })) {
             await enqueue(
               tx,
               stockDepleted(after, vendor, { orderId: id, previousStock: it.quantity }),

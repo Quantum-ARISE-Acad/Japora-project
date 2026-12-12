@@ -49,7 +49,7 @@ export default function PricingPreview({
 
   const proPoints = [
     tr("Tout ce qui est dans Starter", "Everything in Starter"),
-    tr("Paiement dans la conversation — T-Money, Flooz, Wave", "Payment inside the chat — T-Money, Flooz, Wave"),
+    tr("Paiement dans la conversation — T-Money, Flooz, Celtiis", "Payment inside the chat — T-Money, Flooz, Wave"),
     tr("Frais de Mobile Money déjà compris", "Mobile Money processing already included"),
     tr("Badge boutique vérifiée", "Verified-shop badge"),
   ];

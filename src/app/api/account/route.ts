@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { Prisma } from "@prisma/client";
 import { getCurrentVendor } from "@/lib/auth";
 import { destroySession } from "@/lib/session";
 import { logger } from "@/lib/logger";
@@ -56,6 +57,20 @@ export async function DELETE(req: NextRequest) {
         shopName: "(deleted account)",
         whatsappNumber: "",
         tagline: "",
+        // These four were left behind, and the first is the one that matters:
+        // `uiPrefs` is where the WhatsApp assistant config lives, including
+        // `geminiApiKey` — so closing an account left a live third-party API
+        // key sitting in the row, chargeable to whoever owns it, for as long
+        // as the tombstone lasts. Clearing it is the whole point of closing.
+        //
+        // momoNumber is the number buyers paid into and is often the vendor's
+        // personal SIM; bio is free text they wrote about themselves; and
+        // whatsappPhoneNumberId is `@unique`, so holding it would also block
+        // that line from ever being onboarded again.
+        uiPrefs: Prisma.DbNull,
+        momoNumber: "",
+        bio: "",
+        whatsappPhoneNumberId: null,
       },
     }),
     prisma.product.updateMany({

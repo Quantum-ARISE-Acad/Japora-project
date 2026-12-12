@@ -244,6 +244,10 @@ model Order {
   customer      Customer?   @relation("CustomerOrders", fields: [customerId], references: [id], onDelete: SetNull)
   affiliateId   String?
   campaignId    String?     // CTWA / paid-acquisition attribution (last-touch)
+  // Minted once per cart by the storefront and sent with the order, so a
+  // retry after a lost response returns the SAME order instead of placing a
+  // second one. Null for orders that come from anywhere else.
+  idempotencyKey String?    @unique
   isWholesale   Boolean     @default(false)
   isPreOrder    Boolean     @default(false)
   depositCents  Int         @default(0)

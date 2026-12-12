@@ -300,14 +300,22 @@ export function stockDepleted(
  * would be wrong. The previous value has to be knowable, and where it is
  * knowable differs by call site:
  *
- * **The three decrement sites** (`POST /api/orders`, the un-cancel branch of
- * `PATCH /api/orders/[id]`, and `POST /api/whatsapp/flow`) do not need to read
- * it. `prisma.product.update({ data: { stock: { decrement: n } } })` returns the
+ * **The decrement sites** — there are six, across five files: `POST
+ * /api/orders`, the deal-accept and un-cancel branches of `PATCH
+ * /api/orders/[id]`, `POST /api/whatsapp/flow`, and two in the bot — do not
+ * need to read it. `prisma.product.update({ data: { stock: { decrement: n } } })` returns the
  * row *after* the atomic decrement, inside the transaction, and
  * `after === 0` with `n > 0` means `before === n > 0` — the boundary was crossed
  * by this call and by no other, because two concurrent decrements cannot both
  * land on exactly zero. That makes the transition race-free without a
  * read-before-write and without a lock.
+ *
+ * It made the TRANSITION race-free. It never made the DECREMENT safe, and the
+ * two were read as one: every site guarded an unconditional decrement with a
+ * stock value read before the transaction, so two buyers for the last unit
+ * both passed and the row went to -1. The oversold order then landed on -1
+ * rather than 0, so this very function returned false and the vendor was not
+ * even told the shelf had emptied. `claimStock` below is the floor.
  *
  * The `n > 0` half is not decoration: the Flow route decrements by
  * `min(qty, snapshot stock)`, which is zero for a pre-order against a shelf that
@@ -352,4 +360,73 @@ export function becamePublished(
 ): boolean {
   if (!after.isActive) return false;
   return before === null ? true : !before.isActive;
+}
+
+/**
+ * Take stock off a product without ever going below zero.
+ *
+ * The predicate is on the UPDATE, which is the only place it works: a stock
+ * value read beforehand — even inside the transaction — is a snapshot two
+ * concurrent callers can both pass, because a plain SELECT takes no write
+ * lock. Putting `stock: { gte: want }` in the WHERE makes the database decide,
+ * and the loser gets `claimed: false` rather than a negative row.
+ *
+ * `partial` is for the call sites whose semantics are "take what is there":
+ * the Flow route treats a claim of zero as a pre-order against an empty shelf,
+ * and a vendor accepting a deal has already agreed the price. It is
+ * deliberately NOT the default — a partial claim on an ordinary checkout would
+ * charge for units that were never reserved, turning an oversell into an
+ * overcharge, which is worse.
+ */
+export async function claimStock(
+  tx: {
+    product: {
+      updateMany: (args: {
+        where: { id: string; stock: { gte: number } | number };
+        data: { stock: { decrement: number } };
+      }) => Promise<{ count: number }>;
+      findUnique: (args: { where: { id: string } }) => Promise<{ stock: number } | null>;
+      findUniqueOrThrow: (args: { where: { id: string } }) => Promise<{ stock: number }>;
+    };
+  },
+  productId: string,
+  want: number,
+  opts: { partial?: boolean } = {},
+): Promise<{ claimed: boolean; decrementedBy: number; stockAfter: number }> {
+  const quantity = Math.max(0, Math.trunc(want));
+  if (quantity === 0) {
+    const row = await tx.product.findUnique({ where: { id: productId } });
+    return { claimed: true, decrementedBy: 0, stockAfter: row?.stock ?? 0 };
+  }
+
+  const full = await tx.product.updateMany({
+    where: { id: productId, stock: { gte: quantity } },
+    data: { stock: { decrement: quantity } },
+  });
+  if (full.count > 0) {
+    const row = await tx.product.findUniqueOrThrow({ where: { id: productId } });
+    return { claimed: true, decrementedBy: quantity, stockAfter: row.stock };
+  }
+
+  if (!opts.partial) {
+    return { claimed: false, decrementedBy: 0, stockAfter: 0 };
+  }
+
+  // Take whatever is on the shelf, still atomically: the second predicate pins
+  // the exact value this call read, so a concurrent change makes it miss
+  // rather than overdraw. Missing is fine here — it means zero taken, which is
+  // the pre-order case these callers already handle.
+  const row = await tx.product.findUnique({ where: { id: productId } });
+  const available = Math.max(0, row?.stock ?? 0);
+  if (available === 0) {
+    return { claimed: true, decrementedBy: 0, stockAfter: 0 };
+  }
+  const some = await tx.product.updateMany({
+    where: { id: productId, stock: available },
+    data: { stock: { decrement: available } },
+  });
+  if (some.count === 0) {
+    return { claimed: true, decrementedBy: 0, stockAfter: available };
+  }
+  return { claimed: true, decrementedBy: available, stockAfter: 0 };
 }
