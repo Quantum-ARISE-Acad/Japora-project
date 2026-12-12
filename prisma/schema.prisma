@@ -257,6 +257,7 @@ model Order {
   updatedAt     DateTime    @updatedAt
   items         OrderItem[]
   paymentIntents PaymentIntent[]
+  payments      PaymentCredit[]
   receivables   Receivable[]
 
   @@index([vendorId])
@@ -505,12 +506,65 @@ model PaymentIntent {
   status       String    @default("created") // created | pending | succeeded | failed | refunded
   method       String?
   metadata     String    @default("")
+  // Set by the checkout route so a retried POST reuses the intent instead of
+  // minting a second payable transaction for the same order.
+  idempotencyKey String? @unique
   createdAt    DateTime  @default(now())
   completedAt  DateTime?
+  credit       PaymentCredit?
 
   @@index([vendorId])
   @@index([orderId])
   @@index([provider, status])
+  // One intent per provider transaction: makes the webhook lookup exact and
+  // stops two rows ever claiming the same money.
+  @@unique([provider, providerRef])
+}
+
+/// What was actually credited to an order, one row per payment intent.
+///
+/// This exists so crediting an order is idempotent WITHOUT a lock. The unique
+/// index on intentId is the guard: the row and the order's paidCents are
+/// written in one transaction, so either both landed or neither did. A
+/// redelivery that finds the row knows the money is already on the order —
+/// unlike a flag set before the write, which a crash leaves set with nothing
+/// behind it and no way for a retry to tell the difference.
+///
+/// It is also the audit trail a vendor needs: which transaction paid what, and
+/// when, for an order paid in instalments or by more than one rail.
+model PaymentCredit {
+  id          String        @id @default(cuid())
+  intentId    String        @unique
+  intent      PaymentIntent @relation(fields: [intentId], references: [id], onDelete: Cascade)
+  orderId     String
+  order       Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  amountCents Int
+  createdAt   DateTime      @default(now())
+
+  @@index([orderId])
+}
+
+/// Every inbound webhook body, stored before it is acted on. Gives the audit
+/// trail the settlement path needs and makes replays idempotent: the unique
+/// (provider, eventKey) means a redelivered event is recognised, not re-applied.
+model WebhookEvent {
+  id          String    @id @default(cuid())
+  provider    String
+  /// Provider event id when the rail sends one, else a sha256 of the raw body.
+  eventKey    String
+  payload     String
+  signatureOk Boolean   @default(false)
+  /// received | processed | ignored | failed
+  status      String    @default("received")
+  outcome     String?
+  error       String?
+  intentId    String?
+  receivedAt  DateTime  @default(now())
+  processedAt DateTime?
+
+  @@unique([provider, eventKey])
+  @@index([provider, status])
+  @@index([receivedAt])
 }
 
 // Soko WhatsApp bot — inbound message log. Vendor link is optional so we

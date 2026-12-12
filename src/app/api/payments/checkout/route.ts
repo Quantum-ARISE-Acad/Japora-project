@@ -19,12 +19,24 @@ import { getServerTr } from "@/lib/public-locale";
  * id is the capability token: anyone with a valid id can pay. We rate-limit
  * per (ip, orderId) so a leaked id can't be replayed to spam provider APIs.
  *
- * Body: { orderId, provider, returnUrl? }
- * Returns: { checkoutUrl?, providerRef, status, paymentIntentId }
+ * Repeat POSTs do not mint repeat transactions. Each call derives an
+ * idempotency key from (order, provider, balance) — or takes one the caller
+ * supplies — and a live, unexpired intent under that key is handed back as-is.
+ * Without this, the 10-per-minute rate limit was the only bound on how many
+ * separately payable transactions could exist for one order.
+ *
+ * Body: { orderId, provider, returnUrl?, network?, idempotencyKey? }
+ * Returns: { checkoutUrl?, providerRef, status, paymentIntentId, reused? }
  */
 export async function POST(req: NextRequest) {
   const tr = await getServerTr();
-  let body: { orderId?: string; provider?: string; returnUrl?: string; network?: string };
+  let body: {
+    orderId?: string;
+    provider?: string;
+    returnUrl?: string;
+    network?: string;
+    idempotencyKey?: string;
+  };
   try {
     body = await req.json();
   } catch {
@@ -35,12 +47,14 @@ export async function POST(req: NextRequest) {
   const providerName = typeof body.provider === "string" ? body.provider.trim() : "";
   const returnUrl = typeof body.returnUrl === "string" ? body.returnUrl.trim() : undefined;
   const network = typeof body.network === "string" ? body.network.trim() : undefined;
+  // body.idempotencyKey is deliberately ignored — see the derived key below.
+  // A caller on a public endpoint must not get to decide how many separately
+  // payable transactions one order can have.
 
   if (!orderId) {
     return NextResponse.json({ error: tr("orderId est obligatoire.", "orderId is required.") }, { status: 400 });
   }
-  // Japora offers only FedaPay and cash on delivery (see providersForCurrency).
-  if (!providerName || !isValidProviderName(providerName) || !providersForCurrency("XOF").includes(providerName)) {
+  if (!providerName || !isValidProviderName(providerName)) {
     return NextResponse.json({ error: tr("Moyen de paiement inconnu.", "Unknown payment provider.") }, { status: 400 });
   }
 
@@ -68,6 +82,79 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // The rails on offer depend on the vendor's currency, so this check belongs
+  // after the order loads rather than asking with a literal "XOF".
+  // NOTE: providersForCurrency currently ignores its argument and returns
+  // ["fedapay", "cash"] for every currency, so this is correct but not yet
+  // load-bearing. It becomes load-bearing the moment that function is written.
+  const orderCurrency = order.vendor.currency || "XOF";
+  if (!providersForCurrency(orderCurrency).includes(providerName as PaymentProviderName)) {
+    return NextResponse.json(
+      { error: tr("Moyen de paiement indisponible pour cette boutique.", "Payment method unavailable for this shop.") },
+      { status: 400 },
+    );
+  }
+
+  // One live intent per (order, provider, balance). A buyer who taps Pay twice,
+  // or a client that retries on a dropped response, lands back on the same
+  // transaction instead of creating a second payable one.
+  //
+  // The key is DERIVED, never taken from the caller. This endpoint is public
+  // and unauthenticated, so a caller-chosen key is a caller-chosen number of
+  // separately payable transactions for one order — it defeats the bound it
+  // was meant to provide. Deriving it from the balance also means a part
+  // payment moves the key, so a stale link cannot send the buyer to overpay
+  // the old amount.
+  const idempotencyKey = `${order.id}:${providerName}:${balanceCents}`;
+  const REUSE_WINDOW_MS = 30 * 60_000;
+  const found = await prisma.paymentIntent.findUnique({ where: { idempotencyKey } });
+  // Belt and braces on top of the namespacing above.
+  const existing = found && found.orderId === order.id ? found : null;
+  if (existing && (existing.status === "created" || existing.status === "pending")) {
+    const ageMs = Date.now() - existing.createdAt.getTime();
+    let existingMeta: Record<string, unknown> = {};
+    try {
+      existingMeta = existing.metadata ? JSON.parse(existing.metadata) : {};
+    } catch {
+      existingMeta = {};
+    }
+    const storedUrl =
+      typeof existingMeta.checkoutUrl === "string" ? existingMeta.checkoutUrl : null;
+    if (ageMs < REUSE_WINDOW_MS && (storedUrl || providerName === "cash")) {
+      logger.info("payments.checkout.reused", {
+        orderId: order.id,
+        provider: providerName,
+        paymentIntentId: existing.id,
+        ageMs,
+      });
+      return NextResponse.json({
+        paymentIntentId: existing.id,
+        providerRef: existing.providerRef,
+        checkoutUrl: storedUrl,
+        status: existing.status,
+        reused: true,
+      });
+    }
+  }
+  // The stale intent hands the key over AND stops being live. Releasing the key
+  // alone was not enough: the old intent stayed "pending" with a working
+  // checkout URL and no key, so nothing would ever find it again while the
+  // buyer could still pay it — and each later POST added another. Marking it
+  // expired is safe now that crediting is keyed on the intent's own ledger row:
+  // if the buyer does pay an expired transaction, the webhook still credits the
+  // order, because the money is recorded against the intent, not its status.
+  if (found) {
+    await prisma.paymentIntent
+      .updateMany({
+        where: { id: found.id, idempotencyKey, status: { in: ["created", "pending"] } },
+        data: { idempotencyKey: null, status: "expired" },
+      })
+      .catch(() => {});
+    await prisma.paymentIntent
+      .updateMany({ where: { id: found.id, idempotencyKey }, data: { idempotencyKey: null } })
+      .catch(() => {});
+  }
+
   const provider = getPaymentProvider(providerName as PaymentProviderName);
   const reference = newReference();
   const appBaseUrl = resolveRequestOrigin(req.headers, req.url);
@@ -86,25 +173,63 @@ export async function POST(req: NextRequest) {
     returnUrl: effectiveReturnUrl,
   };
 
-  const intent = await prisma.paymentIntent.create({
-    data: {
+  let intent;
+  try {
+    intent = await prisma.paymentIntent.create({
+      data: {
+        orderId: order.id,
+        vendorId: order.vendorId,
+        provider: providerName,
+        providerRef: reference,
+        amountCents: balanceCents,
+        currency: orderCurrency,
+        status: "created",
+        metadata: JSON.stringify(initialMeta),
+        idempotencyKey,
+      },
+    });
+  } catch (e) {
+    // Two taps landed at the same instant and the unique index caught the
+    // second. That is precisely the case this key exists for, so hand back the
+    // intent that won rather than failing the buyer's checkout.
+    const winner = await prisma.paymentIntent.findUnique({ where: { idempotencyKey } });
+    if (winner && winner.orderId === order.id) {
+      let winnerMeta: Record<string, unknown> = {};
+      try {
+        winnerMeta = winner.metadata ? JSON.parse(winner.metadata) : {};
+      } catch {
+        winnerMeta = {};
+      }
+      logger.info("payments.checkout.raced", {
+        orderId: order.id,
+        provider: providerName,
+        paymentIntentId: winner.id,
+      });
+      return NextResponse.json({
+        paymentIntentId: winner.id,
+        providerRef: winner.providerRef,
+        checkoutUrl: typeof winnerMeta.checkoutUrl === "string" ? winnerMeta.checkoutUrl : null,
+        status: winner.status,
+        reused: true,
+      });
+    }
+    logger.error("payments.checkout.intent_create_failed", {
       orderId: order.id,
-      vendorId: order.vendorId,
       provider: providerName,
-      providerRef: reference,
-      amountCents: balanceCents,
-      currency: order.vendor.currency || "XOF",
-      status: "created",
-      metadata: JSON.stringify(initialMeta),
-    },
-  });
+      error: e instanceof Error ? e.message : String(e),
+    });
+    return NextResponse.json(
+      { error: tr("Impossible de démarrer le paiement.", "Could not start the payment.") },
+      { status: 503 },
+    );
+  }
 
   try {
     const result = await provider.initiate({
       orderId: order.id,
       vendorId: order.vendorId,
       amountCents: balanceCents,
-      currency: order.vendor.currency || "XOF",
+      currency: orderCurrency,
       customerEmail: undefined,
       customerPhone: order.customerPhone || undefined,
       customerName: order.customerName,
@@ -121,6 +246,7 @@ export async function POST(req: NextRequest) {
         : {};
     const mergedMeta = {
       ...initialMeta,
+      ...(result.checkoutUrl ? { checkoutUrl: result.checkoutUrl } : {}),
       ...(typeof rawObj.environment === "string" ? { environment: rawObj.environment } : {}),
       ...(typeof rawObj.mode === "string" ? { mode: rawObj.mode } : {}),
     };

@@ -8,6 +8,7 @@ import {
   type PaymentProviderName,
 } from "@/lib/payments";
 import { notifyOrderPaid } from "@/lib/order-notifications";
+import { envLimit, getClientIp, rateLimit, tooManyRequests } from "@/lib/ratelimit";
 import { evaluateAndGrant } from "@/lib/trust";
 import { recordConfirmedOrder } from "@/lib/funnel";
 import {
@@ -15,20 +16,37 @@ import {
   extractFedaWebhookEntity,
   getVendorFedaPayConfig,
   verifyFedaPaySignatureWithSecret,
+  verifyFedaPayIntentOutcome,
   type FedaJson,
 } from "@/lib/payments/fedapay";
+import {
+  applySettlement,
+  deriveEventKey,
+  finishWebhookEvent,
+  recordWebhookEvent,
+  resolveVerifiedOutcome,
+} from "@/lib/payments/settlement";
 
 /**
  * POST /api/payments/webhook/[provider]
  *
  * Single inbound hook for every rail. The path parameter selects the provider
- * impl; that impl verifies its own signature against the raw request body. We
- * always return 200 after handling so retries don't pile up on our side — the
- * audit trail lives in PaymentIntent + structured logs.
+ * impl; that impl verifies its own signature against the raw request body.
  *
- * Event-shape mapping per provider is best-effort: each rail has its own
- * vocabulary (success/successful/0). We normalise to PaymentStatus and trust
- * provider.verify() for authoritative status when in doubt.
+ * Two rules govern what this route answers, because the status code is the
+ * only thing that decides whether money that moved gets recorded:
+ *
+ *   200 — the event is durably stored AND we are done with it (settled,
+ *         deliberately ignored, or a replay of one we already handled).
+ *   503 — we could not establish the truth right now (the rail's verify
+ *         endpoint is unreachable, or the intent has not landed yet). The rail
+ *         retries on its own schedule, and the stored WebhookEvent row means
+ *         the event is replayable by hand if it exhausts that schedule.
+ *
+ * Answering 200 on a failure is how a payment disappears: the rail stops
+ * retrying, nothing is written, and the buyer's money has no record on our
+ * side. Every inbound body is therefore written to WebhookEvent before it is
+ * acted on, whatever happens next.
  */
 type RouteContext = { params: Promise<{ provider: string }> };
 
@@ -38,16 +56,24 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
     return NextResponse.json({ error: "Unknown provider." }, { status: 404 });
   }
   const providerName = providerParam as PaymentProviderName;
+
+  // Every distinct unsigned body creates a stored row, so an unauthenticated
+  // caller could otherwise use the audit table as storage. The ceiling is set
+  // far above any real rail's delivery rate — a provider retrying a backlog
+  // must never be throttled.
+  const rl = rateLimit({
+    key: `payments.webhook:${providerName}:${getClientIp(req)}`,
+    limit: envLimit("WEBHOOK_RATE_LIMIT", 300),
+    windowMs: 60_000,
+  });
+  if (!rl.allowed) return tooManyRequests(rl);
   const provider = getPaymentProvider(providerName);
 
   const rawBody = await req.text();
   const sigOk = provider.verifyWebhookSignature(rawBody, req.headers);
-  if (!sigOk) {
-    logger.warn("payments.webhook.bad_signature", { provider: providerName });
-    return NextResponse.json({ error: "Invalid signature." }, { status: 401 });
-  }
 
   let payload: Record<string, unknown> = {};
+  let parseFailed = false;
   if (rawBody) {
     try {
       payload = JSON.parse(rawBody) as Record<string, unknown>;
@@ -56,11 +82,44 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
       try {
         payload = Object.fromEntries(new URLSearchParams(rawBody));
       } catch {
-        logger.warn("payments.webhook.unparseable", { provider: providerName });
-        // Still 200 so the provider doesn't infinite-retry — we logged it.
-        return NextResponse.json({ ok: true });
+        parseFailed = true;
       }
     }
+  }
+
+  const eventKey = deriveEventKey(payload, rawBody);
+  const stored = await recordWebhookEvent({
+    provider: providerName,
+    eventKey,
+    rawBody,
+    signatureOk: sigOk,
+  });
+
+  if (!sigOk) {
+    logger.warn("payments.webhook.bad_signature", { provider: providerName, eventKey });
+    return NextResponse.json({ error: "Invalid signature." }, { status: 401 });
+  }
+
+  // We could not write the audit row. Do not settle an event we have no record
+  // of — ask for it again instead.
+  if (!stored.id) {
+    return NextResponse.json({ error: "Could not record the event." }, { status: 503 });
+  }
+
+  // A replay is an event we FINISHED, not merely one we have seen. A row left
+  // behind by a delivery that ended in 503 comes back as "retry" and is
+  // processed again — otherwise the retry this route asked for would be
+  // answered 200 and the event lost.
+  if (stored.state === "done") {
+    logger.info("payments.webhook.replay", { provider: providerName, eventKey });
+    return NextResponse.json({ ok: true, replay: true });
+  }
+
+  if (parseFailed) {
+    logger.warn("payments.webhook.unparseable", { provider: providerName, eventKey });
+    await finishWebhookEvent(stored.id, { status: "ignored", error: "unparseable" });
+    // Retrying the same bytes will not parse any better — 200 and keep the row.
+    return NextResponse.json({ ok: true });
   }
 
   const parsed = extractEvent(providerName, payload);
@@ -68,28 +127,37 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
     provider: providerName,
     providerRef: parsed.providerRef,
     eventStatus: parsed.status,
+    eventKey,
   });
 
   if (!parsed.providerRef) {
+    await finishWebhookEvent(stored.id, { status: "ignored", error: "no_provider_ref" });
     return NextResponse.json({ ok: true });
   }
 
-  const intent = await prisma.paymentIntent.findFirst({
-    where: {
-      provider: providerName,
-      OR: [
-        { providerRef: parsed.providerRef },
-        { metadata: { contains: parsed.providerRef } },
-      ],
-    },
-    orderBy: { createdAt: "desc" },
-  });
+  // (provider, providerRef) is unique, so an exact hit is unambiguous. The
+  // metadata substring scan below is the fallback for an event that names our
+  // own reference rather than the rail's transaction id, and it can match more
+  // than one row — hence "the most recent", which is a guess, not an answer.
+  const intent =
+    (await prisma.paymentIntent.findUnique({
+      where: { provider_providerRef: { provider: providerName, providerRef: parsed.providerRef } },
+    })) ??
+    (await prisma.paymentIntent.findFirst({
+      where: { provider: providerName, metadata: { contains: parsed.providerRef } },
+      orderBy: { createdAt: "desc" },
+    }));
   if (!intent) {
+    // The checkout row may not have committed yet, or this event belongs to a
+    // transaction we never minted. Either way we have not recorded money that
+    // may have moved, so ask for a retry rather than swallow it.
     logger.warn("payments.webhook.intent_not_found", {
       provider: providerName,
       providerRef: parsed.providerRef,
+      eventKey,
     });
-    return NextResponse.json({ ok: true });
+    await finishWebhookEvent(stored.id, { status: "failed", error: "intent_not_found" });
+    return NextResponse.json({ error: "No matching payment intent yet." }, { status: 503 });
   }
 
   // Dedicated FedaPay webhook handling (covers Orders, PaymentLinks, and Subscriptions + WhatsApp notification)
@@ -105,38 +173,96 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
         vendorId: intent.vendorId,
         paymentIntentId: intent.id,
       });
+      await finishWebhookEvent(stored.id, {
+        status: "rejected",
+        error: "vendor_bad_signature",
+        intentId: intent.id,
+      });
       return NextResponse.json({ error: "Invalid signature." }, { status: 401 });
     }
-    const fedaId = obj.id !== undefined ? String(obj.id) : intent.providerRef || "";
-    // FedaPay's API is the source of truth: if it cannot be reached, the payment stays pending.
-    let verifiedOutcome: "succeeded" | "failed" | "pending" = "pending";
+
+    const fedaTxId = obj.id !== undefined ? String(obj.id) : undefined;
+    // FedaPay's API is the source of truth, and verifyFedaPayIntentOutcome is
+    // the same check the browser callback runs — including the comparison of
+    // the confirmed amount against the intent.
+    let verified: {
+      outcome: "succeeded" | "failed" | "pending";
+      reason: "verified" | "amount_short" | "not_configured" | "no_tx_id";
+      amountCents?: number;
+    } = { outcome: "pending", reason: "no_tx_id" };
+    let verifyFailed = false;
     try {
-      const v = await provider.verify(fedaId);
-      verifiedOutcome = v.status;
-    } catch {
-      // stays pending; FedaPay retries the webhook
+      verified = await verifyFedaPayIntentOutcome(intent, fedaTxId);
+    } catch (e) {
+      verifyFailed = true;
+      logger.error("payments.webhook.verify_failed", {
+        provider: providerName,
+        providerRef: parsed.providerRef,
+        error: e instanceof Error ? e.message : String(e),
+      });
     }
+
+    // fedapayProvider.verify swallows its own fetch errors and answers
+    // "pending", so an outage looks exactly like a genuinely pending
+    // transaction. Anything short of a determinate answer on an event that
+    // claims success is unresolved, and unresolved means ask again.
+    const resolved = !(
+      verifyFailed ||
+      (parsed.status === "succeeded" &&
+        verified.outcome === "pending" &&
+        verified.reason !== "amount_short")
+    );
+
+    const applied = await applySettlement({
+      intentId: intent.id,
+      decision: {
+        outcome: verified.outcome,
+        // A short payment is money that arrived: credit it even though the
+        // order is not settled.
+        creditableCents:
+          verified.outcome === "succeeded"
+            ? intent.amountCents
+            : verified.reason === "amount_short"
+              ? (verified.amountCents ?? 0)
+              : 0,
+        reason: verifyFailed ? "verify_unreachable" : `verify_${verified.reason}`,
+        resolved,
+      },
+      // An event carrying no transaction id can never be verified, however
+      // many times it is redelivered. Asking for a retry would be an endless
+      // 503 against bytes that will not improve.
+      permanentlyUnverifiable: !verifyFailed && verified.reason === "no_tx_id",
+    });
+
+    // Record the rail's raw transaction against the intent for support and
+    // reconciliation. Settlement itself has already happened above.
     await settleFedaPayPaymentIntent({
       intentId: intent.id,
-      outcome: verifiedOutcome,
-      fedaTxId: obj.id !== undefined ? String(obj.id) : undefined,
+      outcome: verified.outcome,
+      fedaTxId,
       rawTransaction: obj,
     });
-    return NextResponse.json({ ok: true });
+
+    await finishWebhookEvent(stored.id, { ...applied.event, intentId: intent.id });
+    if (applied.justSettled && applied.orderId) {
+      await runPostSettlementEffects(applied.orderId, providerName);
+    }
+    return NextResponse.json(applied.body, { status: applied.http });
   }
 
   // For trust: confirm status via the provider's verify endpoint when the
   // event reports success. Webhook payloads can be tampered with even when
   // the signature checks out (e.g. via a leaked HMAC secret in dev). The
-  // verify call is the source of truth for "money received".
-  let finalStatus = parsed.status;
-  let verifiedAmountCents: number | undefined = parsed.amountCents;
+  // verify call is the source of truth for "money received" — so when it
+  // cannot be reached, the outcome is pending, never the body's claim.
+  let verified: { status: "pending" | "succeeded" | "failed"; amountCents?: number } | null = null;
+  let verifyFailed = false;
   if (parsed.status === "succeeded") {
     try {
       const v = await provider.verify(parsed.providerRef);
-      finalStatus = v.status;
-      if (typeof v.amountCents === "number") verifiedAmountCents = v.amountCents;
+      verified = { status: v.status, amountCents: v.amountCents };
     } catch (e) {
+      verifyFailed = true;
       logger.error("payments.webhook.verify_failed", {
         provider: providerName,
         providerRef: parsed.providerRef,
@@ -145,74 +271,69 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
     }
   }
 
-  // Idempotency: skip if we've already recorded a terminal status.
-  if (intent.status === "succeeded" || intent.status === "failed" || intent.status === "refunded") {
-    logger.info("payments.webhook.already_terminal", {
-      paymentIntentId: intent.id,
-      currentStatus: intent.status,
-    });
-    return NextResponse.json({ ok: true });
-  }
-
-  await prisma.paymentIntent.update({
-    where: { id: intent.id },
-    data: {
-      status: finalStatus === "succeeded" ? "succeeded" : finalStatus === "failed" ? "failed" : "pending",
-      completedAt: finalStatus === "succeeded" || finalStatus === "failed" ? new Date() : null,
-    },
+  const decision = resolveVerifiedOutcome({
+    eventStatus: parsed.status,
+    verified,
+    verifyFailed,
+    intentAmountCents: intent.amountCents,
   });
 
-  if (finalStatus === "succeeded" && intent.orderId) {
-    const amount = verifiedAmountCents ?? intent.amountCents;
-    const order = await prisma.order.findUnique({ where: { id: intent.orderId } });
-    if (order) {
-      const newPaid = Math.min(order.totalCents, order.paidCents + amount);
-      const fullyPaid = newPaid >= order.totalCents;
-      await prisma.order.update({
-        where: { id: order.id },
-        data: {
-          paidCents: newPaid,
-          status: fullyPaid ? "PAID" : order.status,
-        },
-      });
-      logger.info("payments.webhook.order_updated", {
-        orderId: order.id,
-        paidCents: newPaid,
-        fullyPaid,
-      });
-
-      if (fullyPaid) {
-        const linked = await prisma.receivable.findMany({
-          where: { orderId: order.id, status: { not: "PAID" } },
-        });
-        for (const r of linked) {
-          await prisma.receivable.update({
-            where: { id: r.id },
-            data: { status: "PAID", paidAt: new Date() },
-          });
-          logger.info("payments.webhook.receivable_settled", {
-            receivableId: r.id,
-            orderId: order.id,
-          });
-        }
-        // Re-check verified-shop criteria now that another order is paid.
-        await evaluateAndGrant(order.vendorId).catch(() => {});
-        await notifyOrderPaid(order.id, PROVIDER_META[providerName]?.label);
-        const v = await prisma.vendor.findUnique({ where: { id: order.vendorId }, select: { shopSlug: true } });
-        if (v) {
-          await recordConfirmedOrder({
-            orderId: order.id,
-            vendorId: order.vendorId,
-            shopSlug: v.shopSlug,
-            totalCents: order.totalCents,
-            sessionId: order.sessionId,
-          }).catch(() => {});
-        }
-      }
-    }
+  if (decision.reason === "amount_short") {
+    logger.warn("payments.webhook.amount_short", {
+      paymentIntentId: intent.id,
+      expectedCents: intent.amountCents,
+      confirmedCents: decision.amountCents,
+    });
   }
 
-  return NextResponse.json({ ok: true });
+  const applied = await applySettlement({ intentId: intent.id, decision });
+
+  await finishWebhookEvent(stored.id, { ...applied.event, intentId: intent.id });
+  if (applied.justSettled && applied.orderId) {
+    await runPostSettlementEffects(applied.orderId, providerName);
+  }
+  return NextResponse.json(applied.body, { status: applied.http });
+}
+
+/**
+ * What happens once an order is fully paid: settle its receivables, re-check
+ * the vendor's verified-shop criteria, tell the buyer and the vendor, and
+ * record the conversion. Shared by every rail for the same reason the
+ * settlement itself is — so a new rail cannot quietly skip half of it.
+ */
+async function runPostSettlementEffects(
+  orderId: string,
+  providerName: PaymentProviderName,
+): Promise<void> {
+  const order = await prisma.order.findUnique({ where: { id: orderId } });
+  if (!order) return;
+
+  const linked = await prisma.receivable.findMany({
+    where: { orderId: order.id, status: { not: "PAID" } },
+  });
+  for (const r of linked) {
+    await prisma.receivable
+      .update({ where: { id: r.id }, data: { status: "PAID", paidAt: new Date() } })
+      .catch(() => {});
+    logger.info("payments.webhook.receivable_settled", { receivableId: r.id, orderId: order.id });
+  }
+
+  await evaluateAndGrant(order.vendorId).catch(() => {});
+  await notifyOrderPaid(order.id, PROVIDER_META[providerName]?.label).catch(() => {});
+
+  const v = await prisma.vendor.findUnique({
+    where: { id: order.vendorId },
+    select: { shopSlug: true },
+  });
+  if (v) {
+    await recordConfirmedOrder({
+      orderId: order.id,
+      vendorId: order.vendorId,
+      shopSlug: v.shopSlug,
+      totalCents: order.totalCents,
+      sessionId: order.sessionId,
+    }).catch(() => {});
+  }
 }
 
 /**

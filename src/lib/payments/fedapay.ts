@@ -11,6 +11,11 @@
 import crypto from "crypto";
 import { revalidatePath } from "next/cache";
 import { prisma } from "../db";
+import {
+  creditOrderPayment,
+  TERMINAL_INTENT_STATUSES,
+  type CreditResult,
+} from "./settlement";
 import { logger } from "../logger";
 import { providerMajorAmount, majorToCents, convertCurrency } from "../currency";
 import { formatMoney } from "../utils";
@@ -722,14 +727,23 @@ export async function settleFedaPayPaymentIntent(opts: {
   redirectUrl: string;
   orderId?: string | null;
   paymentLinkId?: string | null;
+  /**
+   * What happened to the order credit, when there was an order to credit.
+   * The webhook needs this: a credit that did not land must be answered 503 so
+   * the rail delivers again, and the previous version discarded it, so the one
+   * rail Japora actually runs answered 200 on payments nobody was credited for.
+   */
+  credit?: CreditResult | null;
 }> {
   const intent = await prisma.paymentIntent.findUnique({
     where: { id: opts.intentId },
   });
 
   if (!intent) {
-    return { status: "failed", redirectUrl: "/dashboard/billing?canceled=1" };
+    return { status: "failed", redirectUrl: "/dashboard/billing?canceled=1", credit: null };
   }
+
+  let creditResult: CreditResult | null = null;
 
   let meta: FedaJson = {};
   try {
@@ -758,16 +772,37 @@ export async function settleFedaPayPaymentIntent(opts: {
     settledAt: new Date().toISOString(),
   };
 
+  // Claim the intent in the database, not in application code: updateMany with
+  // the expected status is a compare-and-set, so a webhook and a browser
+  // callback arriving together cannot both flip it.
   if (!wasAlreadySucceeded && opts.outcome !== "pending") {
-    await prisma.paymentIntent.update({
-      where: { id: intent.id },
-      data: {
-        status: opts.outcome,
-        ...(opts.fedaTxId ? { providerRef: String(opts.fedaTxId) } : {}),
-        completedAt: new Date(),
-        metadata: JSON.stringify(updatedMeta),
-      },
-    });
+    try {
+      await prisma.paymentIntent.updateMany({
+        where: { id: intent.id, status: { notIn: [...TERMINAL_INTENT_STATUSES] } },
+        data: {
+          status: opts.outcome,
+          ...(opts.fedaTxId ? { providerRef: String(opts.fedaTxId) } : {}),
+          completedAt: new Date(),
+          metadata: JSON.stringify(updatedMeta),
+        },
+      });
+    } catch (e) {
+      // (provider, providerRef) is unique. Stamping this transaction id onto
+      // this intent can collide when the intent was resolved by a metadata
+      // substring match — keep the status write rather than fail the whole
+      // settlement, and leave the reference alone.
+      logger.warn("payments.fedapay.ref_conflict", {
+        intentId: intent.id,
+        fedaTxId: opts.fedaTxId,
+        error: e instanceof Error ? e.message : String(e),
+      });
+      await prisma.paymentIntent
+        .updateMany({
+          where: { id: intent.id, status: { notIn: [...TERMINAL_INTENT_STATUSES] } },
+          data: { status: opts.outcome, completedAt: new Date(), metadata: JSON.stringify(updatedMeta) },
+        })
+        .catch(() => {});
+    }
   }
 
   let redirectUrl = meta.returnUrl || "/dashboard/billing";
@@ -790,20 +825,24 @@ export async function settleFedaPayPaymentIntent(opts: {
         where: { id: intent.orderId },
       });
       if (order) {
-        if (order.status !== "PAID" && order.status !== "DELIVERED") {
-          const newPaid = Math.max(order.totalCents, order.paidCents + intent.amountCents);
-          await prisma.order.update({
-            where: { id: order.id },
-            data: {
-              paidCents: newPaid,
-              status: "PAID",
-              ...(customerPhone && !order.customerPhone ? { customerPhone } : {}),
-              ...(customerName && (!order.customerName || order.customerName === "Guest")
-                ? { customerName }
-                : {}),
-            },
-          });
+        // One shared helper credits the order, once per intent, in a single
+        // transaction with the ledger row that makes it idempotent. Three
+        // paths reach here — this webhook, the browser callback and the
+        // sandbox completion route — and whichever arrives first does the
+        // credit while the others are told it already landed. No lock, so a
+        // crash between the two writes cannot leave the intent poisoned.
+        const credit = await creditOrderPayment({
+          intentId: intent.id,
+          orderId: order.id,
+          amountCents: intent.amountCents,
+          customerPhone: customerPhone || undefined,
+          customerName: customerName || undefined,
+        });
+        creditResult = credit;
 
+        // The effects below run for whoever ACTUALLY credited, so the buyer is
+        // not messaged twice when the callback and the webhook both arrive.
+        if (credit.credited && credit.fullyPaid) {
           await prisma.receivable.updateMany({
             where: { orderId: order.id, status: { not: "PAID" } },
             data: { status: "PAID", paidAt: new Date() },
@@ -949,6 +988,7 @@ export async function settleFedaPayPaymentIntent(opts: {
     redirectUrl,
     orderId: intent.orderId,
     paymentLinkId: meta.paymentLinkId || null,
+    credit: creditResult,
   };
 }
 
@@ -973,7 +1013,19 @@ export async function verifyFedaPayIntentOutcome(
     metadata?: string | null;
   },
   claimedTxId?: string,
-): Promise<{ outcome: "succeeded" | "failed" | "pending"; raw?: unknown }> {
+): Promise<{
+  outcome: "succeeded" | "failed" | "pending";
+  raw?: unknown;
+  /**
+   * Why the outcome is what it is. The caller needs this because "pending"
+   * covers two very different situations: a determinate answer (the buyer
+   * underpaid) and a non-answer (no key, no transaction id, or FedaPay's API
+   * unreachable — fedapayProvider.verify swallows its own fetch errors and
+   * returns pending, so an outage is indistinguishable from a real pending).
+   * Only the second kind deserves a retry.
+   */
+  reason: "verified" | "amount_short" | "not_configured" | "no_tx_id";
+}> {
   let storedEnv: "sandbox" | "live" | undefined;
   try {
     const m = intent.metadata ? JSON.parse(intent.metadata) : {};
@@ -982,10 +1034,11 @@ export async function verifyFedaPayIntentOutcome(
     // ignore malformed metadata
   }
   const cfg = await getVendorFedaPayConfig(intent.vendorId, storedEnv);
-  if (!hasRealFedaPaySecretKey(cfg.secretKey, cfg.environment)) return { outcome: "pending" };
+  if (!hasRealFedaPaySecretKey(cfg.secretKey, cfg.environment))
+    return { outcome: "pending", reason: "not_configured" };
   const numeric = (v?: string | null) => (v && /^\d+$/.test(v) ? v : "");
   const txId = numeric(intent.providerRef) || numeric(claimedTxId);
-  if (!txId) return { outcome: "pending" };
+  if (!txId) return { outcome: "pending", reason: "no_tx_id" };
   const res = await fedapayProvider.verify(txId);
   if (
     res.status === "succeeded" &&
@@ -994,7 +1047,7 @@ export async function verifyFedaPayIntentOutcome(
     res.amountCents < intent.amountCents
   ) {
     logger.warn("payments.fedapay.amount_mismatch", { intentId: intent.id, txId });
-    return { outcome: "pending", raw: res.raw };
+    return { outcome: "pending", raw: res.raw, reason: "amount_short" };
   }
-  return { outcome: res.status, raw: res.raw };
+  return { outcome: res.status, raw: res.raw, reason: "verified" };
 }

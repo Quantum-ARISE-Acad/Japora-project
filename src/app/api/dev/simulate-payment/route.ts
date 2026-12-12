@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { creditOrderPayment } from "@/lib/payments/settlement";
 import { logger } from "@/lib/logger";
 import { evaluateAndGrant } from "@/lib/trust";
 import { notifyOrderPaid } from "@/lib/order-notifications";
@@ -58,19 +59,20 @@ export async function POST(req: NextRequest) {
     },
   });
 
-  // On success, mirror the webhook's order + receivable settlement.
+  // On success, settle through the SAME primitive the real rails use. This
+  // used to write paidCents directly, so the sandbox could credit an order
+  // twice, overwrite a real payment and diverge from the PaymentCredit ledger
+  // — which made it useless for reproducing a settlement bug, the one job a
+  // simulator has.
   if (action === "success" && intent.orderId) {
     const order = await prisma.order.findUnique({ where: { id: intent.orderId } });
     if (order) {
-      const newPaid = Math.min(order.totalCents, order.paidCents + intent.amountCents);
-      const fullyPaid = newPaid >= order.totalCents;
-      await prisma.order.update({
-        where: { id: order.id },
-        data: {
-          paidCents: newPaid,
-          status: fullyPaid ? "PAID" : order.status,
-        },
+      const credit = await creditOrderPayment({
+        intentId: intent.id,
+        orderId: order.id,
+        amountCents: intent.amountCents,
       });
+      const fullyPaid = credit.credited && credit.fullyPaid;
       if (fullyPaid) {
         const linked = await prisma.receivable.findMany({
           where: { orderId: order.id, status: { not: "PAID" } },
