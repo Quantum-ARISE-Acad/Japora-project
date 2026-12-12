@@ -71,6 +71,7 @@ export async function POST(req: NextRequest) {
   });
 
   let whatsappSent = false;
+  let whatsappError: string | undefined;
   let whatsappStatus: string | undefined;
 
   if (customerPhone) {
@@ -91,11 +92,17 @@ export async function POST(req: NextRequest) {
         `\n👉 Réglez en 1 clic par T-Money, Flooz, Mobile Money ou Carte :\n${payUrl}`,
     }).catch(() => null);
 
+    // A refusal is not a send: the dashboard toasted "envoyé au client via
+    // WhatsApp Cloud API" for a message the gateway explicitly declined.
     if (waRes) {
-      whatsappSent = true;
       whatsappStatus = waRes.status;
+      whatsappSent = waRes.status !== "skipped" && waRes.status !== "failed";
+      if (waRes.status === "skipped") whatsappError = "Hors de la fenêtre de 24 h, Meta ne délivre qu'un modèle approuvé : le lien n'est pas parti sur WhatsApp. Copiez-le et envoyez-le vous-même.";
     }
   }
 
-  return NextResponse.json({ ok: true, link, whatsappSent, whatsappStatus }, { status: 201 });
+  return NextResponse.json(
+    { ok: true, link, whatsappSent, whatsappStatus, whatsappError },
+    { status: 201 },
+  );
 }

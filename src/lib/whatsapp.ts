@@ -768,6 +768,13 @@ export async function sendToBuyer(msg: {
   components?: unknown[];
   orderId?: string | null;
   broadcastId?: string | null;
+  /**
+   * Set by fan-out callers that report per recipient themselves. A refusal
+   * writes one diagnostic, and the diagnostics ring holds 15 — so a blast to
+   * 500 followers would evict every real error with 500 copies of the same
+   * warning, at a Vendor read and write each.
+   */
+  quietDiagnostic?: boolean;
   overrideToken?: string;
   overridePhoneNumberId?: string;
 }): Promise<SendToBuyerResult> {
@@ -800,7 +807,12 @@ export async function sendToBuyer(msg: {
       overrideToken: msg.overrideToken,
       overridePhoneNumberId: msg.overridePhoneNumberId,
     });
-    if (r.status !== "failed") {
+    // Only a send Meta actually accepted draws down the allowance. "stubbed"
+    // means the stub provider logged it and no message left Japora, so booking
+    // it inflated the counter with messages that were never billed — and the
+    // webhook's own booking already used `=== "sent"`, so the two paths
+    // disagreed about what the number meant.
+    if (r.status === "sent") {
       await noteOutbound({ vendorId: msg.vendorId, phone: msg.to, plan, numberKey });
     }
     logger.info("whatsapp.send_to_buyer", {
@@ -810,6 +822,35 @@ export async function sendToBuyer(msg: {
       category: msg.category,
       billable: plan.billable,
     });
+
+    // 131047 means Meta considers the 24-hour window shut, whatever our own
+    // row says — and it says so about nothing else (an unreachable number is
+    // 131026). Our row can be behind: the window also resets on a voice call,
+    // which this webhook does not subscribe to, and Meta documents occasional
+    // refusals inside a window it still shows as valid.
+    //
+    // So Meta is the authority here. Retrying the same text would fail
+    // forever; a template is the one thing that can still arrive.
+    const windowShut = !!r.error && r.error.includes("131047");
+    if (r.status === "failed" && windowShut && template) {
+      logger.warn("whatsapp.window.meta_says_closed", {
+        vendorId: msg.vendorId,
+        state: plan.state,
+        template: template.name,
+      });
+      const t = await sendWhatsAppTemplate({
+        vendorId: msg.vendorId,
+        to: msg.to,
+        templateName: template.name,
+        languageCode: template.languageCode,
+        components: msg.components,
+        orderId: msg.orderId,
+        overrideToken: msg.overrideToken,
+        overridePhoneNumberId: msg.overridePhoneNumberId,
+      });
+      return { ...t, plan, path: "template", billable: true };
+    }
+
     return { ...r, plan, path: "free_form", billable: plan.billable };
   }
 
@@ -824,7 +865,7 @@ export async function sendToBuyer(msg: {
       overrideToken: msg.overrideToken,
       overridePhoneNumberId: msg.overridePhoneNumberId,
     });
-    if (r.status !== "failed") {
+    if (r.status === "sent") {
       await noteOutbound({ vendorId: msg.vendorId, phone: msg.to, plan, numberKey });
     }
     logger.info("whatsapp.send_to_buyer", {
@@ -841,33 +882,55 @@ export async function sendToBuyer(msg: {
   // Nothing can be delivered. Record the attempt so it is visible in the
   // shop's message history rather than lost, and tell the merchant what is
   // missing — an approved template — instead of failing silently at Meta.
-  const record = await prisma.whatsAppMessage.create({
-    data: {
-      vendorId: msg.vendorId,
-      direction: "OUT",
-      contact: msg.to,
-      body: `${msg.body}\n[NON ENVOYÉ : ${plan.reason}]`,
-      status: "skipped",
-      orderId: msg.orderId ?? null,
-      broadcastId: msg.broadcastId ?? null,
-    },
-  });
+  //
+  // A refusal is not final: callers are expected to try again once a template
+  // is registered. So for a message tied to an order, the refusal UPDATES the
+  // existing skip row rather than adding one. Without that, a webhook that
+  // redelivers twenty times leaves twenty identical rows in the shop's history.
+  const body = `${msg.body}\n[NON ENVOYÉ : ${plan.reason}]`;
+  const prior = msg.orderId
+    ? await prisma.whatsAppMessage.findFirst({
+        where: {
+          vendorId: msg.vendorId,
+          orderId: msg.orderId,
+          direction: "OUT",
+          status: "skipped",
+          contact: msg.to,
+        },
+        select: { id: true },
+      })
+    : null;
+  const record = prior
+    ? await prisma.whatsAppMessage.update({ where: { id: prior.id }, data: { body } })
+    : await prisma.whatsAppMessage.create({
+        data: {
+          vendorId: msg.vendorId,
+          direction: "OUT",
+          contact: msg.to,
+          body,
+          status: "skipped",
+          orderId: msg.orderId ?? null,
+          broadcastId: msg.broadcastId ?? null,
+        },
+      });
 
-  await recordVendorDiagnostic(msg.vendorId, {
-    stage: "whatsapp_send",
-    severity: "warning",
-    title: "Message non envoyé : fenêtre fermée, aucun modèle approuvé",
-    message:
-      `Le client ${msg.to} n'a pas écrit depuis plus de 24 h. Hors de cette fenêtre, ` +
-      `Meta ne délivre qu'un modèle approuvé. Enregistrez un modèle ${msg.category} ` +
-      `pour que ce message parte.`,
-    titleEn: "Message not sent: window closed, no approved template",
-    messageEn:
-      `${msg.to} has not written in over 24 hours. Outside that window Meta only ` +
-      `delivers an approved template. Register a ${msg.category} template so this ` +
-      `message can be sent.`,
-    contact: msg.to,
-  });
+  if (!msg.quietDiagnostic) {
+    await recordVendorDiagnostic(msg.vendorId, {
+      stage: "whatsapp_send",
+      severity: "warning",
+      title: "Message non envoyé : fenêtre fermée, aucun modèle approuvé",
+      message:
+        `Le client ${msg.to} n'a pas écrit depuis plus de 24 h. Hors de cette fenêtre, ` +
+        `Meta ne délivre qu'un modèle approuvé. Enregistrez un modèle ${msg.category} ` +
+        `pour que ce message parte.`,
+      titleEn: "Message not sent: window closed, no approved template",
+      messageEn:
+        `${msg.to} has not written in over 24 hours. Outside that window Meta only ` +
+        `delivers an approved template. Register a ${msg.category} template so this ` +
+        `message can be sent.`,
+      contact: msg.to,
+    });
+  }
 
   logger.warn("whatsapp.send_to_buyer", {
     vendorId: msg.vendorId,

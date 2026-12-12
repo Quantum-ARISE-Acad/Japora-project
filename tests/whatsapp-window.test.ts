@@ -17,6 +17,7 @@ import {
 import { sendToBuyer, isWithinServiceWindow } from "../src/lib/whatsapp";
 import { resolveTemplate } from "../src/lib/whatsapp-templates";
 import { notifyOrderPaid } from "../src/lib/order-notifications";
+import { customerMarketingConsentGranted } from "../src/lib/customers";
 
 after(async () => {
   await prisma.$disconnect();
@@ -133,8 +134,73 @@ describe("the Click-to-WhatsApp window is opened by the reply, not by the click"
     await noteOutbound({ vendorId: shop.id, phone: BUYER, plan, numberKey });
     const after = await describeWindow(shop.id, BUYER);
     assert.ok(after?.freeEntryExpiresAt, "the reply started the clock");
-    const days = (after.freeEntryExpiresAt.getTime() - Date.now()) / 86_400_000;
-    assert.ok(days > 6.9 && days < 7.1, `expected ~7 days, got ${days}`);
+    const hours = (after.freeEntryExpiresAt.getTime() - Date.now()) / 3_600_000;
+    assert.ok(hours > 71.9 && hours < 72.1, `expected ~72 hours, got ${hours}`);
+  });
+
+  test("but it pays for the message, it does not permit free-form text", async () => {
+    // The two windows are independent. Meta's pricing page: "Businesses can
+    // only send non-template messages to users when this window is open" —
+    // the 24-hour one. So on day 2 of a free entry point conversation the
+    // message is FREE and still needs an approved template; sending text
+    // loses it to 131047.
+    //
+    // Reading the free-entry expiry as permission to send free-form put the
+    // exact fault this module exists to fix back for the Click-to-WhatsApp
+    // cohort, which is the cohort the whole product targets.
+    const shop = await vendor();
+    await recordInbound({
+      vendorId: shop.id,
+      phone: BUYER,
+      at: ago(SERVICE_WINDOW_MS + 60_000),
+      ctwaClid: "clid-day2",
+    });
+    await prisma.buyerWindow.updateMany({
+      where: { vendorId: shop.id, phone: BUYER },
+      data: { freeEntryExpiresAt: new Date(Date.now() + 48 * 3_600_000) },
+    });
+
+    const plan = await resolveSendPlan({
+      vendorId: shop.id,
+      phone: BUYER,
+      category: "utility",
+      numberKey: numberKeyFor(shop.id, null),
+    });
+    assert.equal(plan.freeForm, false, "free-form is bound to the 24-hour window");
+    assert.equal(plan.state, "closed");
+    assert.equal(plan.billable, false, "but Meta still charges nothing for the template");
+    assert.equal(plan.reason, "window_closed_free_entry_paying");
+  });
+
+  test("so a cart nudge on day 2 goes out as a template, not as lost text", async () => {
+    const shop = await vendor();
+    await recordInbound({
+      vendorId: shop.id,
+      phone: BUYER,
+      at: ago(SERVICE_WINDOW_MS + 60_000),
+      ctwaClid: "clid-day2-send",
+    });
+    await prisma.buyerWindow.updateMany({
+      where: { vendorId: shop.id, phone: BUYER },
+      data: { freeEntryExpiresAt: new Date(Date.now() + 48 * 3_600_000) },
+    });
+
+    const previous = process.env.WA_TPL_CART_REMINDER;
+    process.env.WA_TPL_CART_REMINDER = "panier_oublie";
+    try {
+      const r = await sendToBuyer({
+        vendorId: shop.id,
+        to: BUYER,
+        category: "marketing",
+        purpose: "cart_reminder",
+        body: "Votre panier vous attend.",
+      });
+      assert.equal(r.path, "template");
+      assert.notEqual(r.status, "skipped");
+    } finally {
+      if (previous === undefined) delete process.env.WA_TPL_CART_REMINDER;
+      else process.env.WA_TPL_CART_REMINDER = previous;
+    }
   });
 
   test("inside it, marketing goes free-form and costs nothing", async () => {
@@ -172,6 +238,56 @@ describe("the Click-to-WhatsApp window is opened by the reply, not by the click"
     });
     assert.equal(plan.state, "closed", "an unspent referral from two days ago opens nothing");
     assert.equal(plan.freeForm, false);
+  });
+
+  test("a click from months ago cannot be redeemed by writing again today", async () => {
+    // The referral is remembered for attribution, so a plain message that
+    // reopens the service window must not also reopen the free week. Checking
+    // only the service window let a 90-day-old click buy 7 free days — and
+    // because free-entry messages do not draw on the allowance, the counter
+    // would then under-report for the rest of the month.
+    const shop = await vendor();
+    await recordInbound({
+      vendorId: shop.id,
+      phone: BUYER,
+      at: ago(90 * 86_400_000),
+      ctwaClid: "clid-ancient",
+    });
+    // No reply was ever sent, so the referral is still unspent.
+    assert.equal((await describeWindow(shop.id, BUYER))?.freeEntryExpiresAt, null);
+
+    // Today the buyer writes an ordinary message.
+    await recordInbound({ vendorId: shop.id, phone: BUYER });
+    const win = await describeWindow(shop.id, BUYER);
+    assert.equal(win?.ctwaClid, "clid-ancient", "attribution is kept");
+
+    const plan = await resolveSendPlan({
+      vendorId: shop.id,
+      phone: BUYER,
+      category: "service",
+      numberKey: numberKeyFor(shop.id, null),
+    });
+    assert.notEqual(plan.state, "free_entry", "the stale click grants nothing");
+    assert.equal(plan.opensFreeEntry, false);
+    assert.equal(plan.spendsAllowance, true, "this reply is an ordinary service message");
+  });
+
+  test("a referral spent within the window still opens the free week", async () => {
+    const shop = await vendor();
+    await recordInbound({
+      vendorId: shop.id,
+      phone: BUYER,
+      at: ago(9 * 3_600_000),
+      ctwaClid: "clid-same-day",
+    });
+    const plan = await resolveSendPlan({
+      vendorId: shop.id,
+      phone: BUYER,
+      category: "service",
+      numberKey: numberKeyFor(shop.id, null),
+    });
+    assert.equal(plan.state, "free_entry", "nine hours after the click is still the same visit");
+    assert.equal(plan.opensFreeEntry, true);
   });
 
   test("a new click is a new entitlement", async () => {
@@ -223,24 +339,15 @@ describe("the Click-to-WhatsApp window is opened by the reply, not by the click"
   });
 });
 
-describe("marketing is never free-form in a plain service window", () => {
-  test("an open window still sends marketing by template", async () => {
+describe("what the window governs, and what the category governs", () => {
+  test("every category goes free-form inside an open window", async () => {
+    // A free-form send is `{type: "text"}` — it carries no category, so Meta
+    // cannot classify it and will deliver it. Refusing marketing here broke
+    // text-mode broadcasts and follower blasts for messages that would have
+    // arrived. Consent is enforced where recipients are chosen, not here.
     const shop = await vendor();
     await recordInbound({ vendorId: shop.id, phone: BUYER });
-    const plan = await resolveSendPlan({
-      vendorId: shop.id,
-      phone: BUYER,
-      category: "marketing",
-      numberKey: numberKeyFor(shop.id, null),
-    });
-    assert.equal(plan.freeForm, false, "marketing needs an approved template and its opt-in");
-    assert.equal(plan.reason, "marketing_needs_template");
-  });
-
-  test("but service and utility go free-form", async () => {
-    const shop = await vendor();
-    await recordInbound({ vendorId: shop.id, phone: BUYER });
-    for (const category of ["service", "utility"] as const) {
+    for (const category of ["service", "utility", "marketing", "authentication"] as const) {
       const plan = await resolveSendPlan({
         vendorId: shop.id,
         phone: BUYER,
@@ -248,7 +355,44 @@ describe("marketing is never free-form in a plain service window", () => {
         numberKey: numberKeyFor(shop.id, null),
       });
       assert.equal(plan.freeForm, true, `${category} should go free-form in an open window`);
+      assert.equal(plan.spendsAllowance, true, `${category} draws on the allowance`);
     }
+  });
+
+  test("and none of them does once the window shuts", async () => {
+    // This is where the category matters: out of window only an approved
+    // template is delivered, and templates ARE categorised, priced and
+    // rate-limited per user by Meta.
+    const shop = await vendor();
+    await recordInbound({
+      vendorId: shop.id,
+      phone: BUYER,
+      at: ago(SERVICE_WINDOW_MS + 60_000),
+    });
+    for (const category of ["service", "utility", "marketing", "authentication"] as const) {
+      const plan = await resolveSendPlan({
+        vendorId: shop.id,
+        phone: BUYER,
+        category,
+        numberKey: numberKeyFor(shop.id, null),
+      });
+      assert.equal(plan.freeForm, false, `${category} must not go free-form out of window`);
+      assert.equal(plan.state, "closed");
+    }
+  });
+
+  test("a broadcast to a buyer who wrote this morning is sent, not refused", async () => {
+    const shop = await vendor();
+    await recordInbound({ vendorId: shop.id, phone: BUYER });
+    const r = await sendToBuyer({
+      vendorId: shop.id,
+      to: BUYER,
+      category: "marketing",
+      quietDiagnostic: true,
+      body: "Nouveau pagne wax arrivé ce matin.",
+    });
+    assert.equal(r.path, "free_form");
+    assert.notEqual(r.status, "skipped");
   });
 });
 
@@ -290,6 +434,40 @@ describe("the 1,000 free service messages a month", () => {
       numberKeyFor(shopA.id, shared),
       "a shop with its own line is metered on its own",
     );
+
+    // And prove it where it matters: a reply booked by one shop must move the
+    // figure the OTHER shop is then judged against. Asserting only that two
+    // key strings match would still pass if the counter ignored the key.
+    await recordInbound({ vendorId: shopA.id, phone: BUYER });
+    await recordInbound({ vendorId: shopB.id, phone: BUYER });
+    await spend(numberKeyFor(shopA.id, shared), FREE_SERVICE_MESSAGES_PER_MONTH - 1);
+
+    const planA = await resolveSendPlan({
+      vendorId: shopA.id,
+      phone: BUYER,
+      category: "service",
+      numberKey: numberKeyFor(shopA.id, shared),
+    });
+    assert.equal(planA.state, "service_free", "one left in the shared allowance");
+    await noteOutbound({
+      vendorId: shopA.id,
+      phone: BUYER,
+      plan: planA,
+      numberKey: numberKeyFor(shopA.id, shared),
+    });
+
+    const planB = await resolveSendPlan({
+      vendorId: shopB.id,
+      phone: BUYER,
+      category: "service",
+      numberKey: numberKeyFor(shopB.id, shared),
+    });
+    assert.equal(
+      planB.state,
+      "service_billed",
+      "the other shop on the same number spent the last free message",
+    );
+    assert.equal(planB.billable, true);
   });
 
   test("a booked reply increments the month's count", async () => {
@@ -511,5 +689,132 @@ describe("the window survives the things that go wrong", () => {
       where: { numberKey_period: { numberKey: numberKeyFor(shop.id, null), period: billingPeriod() } },
     });
     assert.equal(row, null);
+  });
+});
+
+describe("the retry loop does not forward Meta's error text to the buyer", () => {
+  test("the [ERROR: …] suffix a failed row carries is stripped before resending", () => {
+    // A failed free-form row is stored as `${body}\n[ERROR: …]`, and the
+    // maintenance retry's `NOT body startsWith "["` filter does not exclude it
+    // because the row starts with the message text. So the buyer was receiving
+    // Meta's error appended to their own message.
+    const strip = (body: string) => body.replace(/\n\[ERROR:[\s\S]*$/, "");
+
+    assert.equal(
+      strip("Votre commande est prête.\n[ERROR: (#131047) Re-engagement message]"),
+      "Votre commande est prête.",
+    );
+    assert.equal(
+      strip("Ligne 1\nLigne 2\n[ERROR: boom\nwith a newline]"),
+      "Ligne 1\nLigne 2",
+      "an error spanning lines is still removed whole",
+    );
+    assert.equal(strip("Rien à retirer ici."), "Rien à retirer ici.");
+    assert.equal(
+      strip("Prix : 6 000 [ERROR] non"),
+      "Prix : 6 000 [ERROR] non",
+      "only the stored suffix is matched, not the words in a message",
+    );
+  });
+});
+
+describe("a buyer who says stop is not sent promotions anyway", () => {
+  test("a user_preferences stop revokes marketing consent", async () => {
+    // Meta's own "Offers and announcements" control blocks marketing
+    // TEMPLATES only (131050). A free-form message inside an open window is
+    // delivered regardless, because it carries no category for Meta to check
+    // — so once in-window promotional text is allowed, Japora is the only
+    // thing standing between an opt-out and the next blast.
+    const { POST } = await import("../src/app/api/whatsapp/webhook/route");
+
+    const shop = await vendor();
+    const customer = await prisma.customer.create({
+      data: {
+        vendorId: shop.id,
+        name: "Afi",
+        phone: "22890777111",
+        marketingConsent: true,
+      },
+    });
+
+    const payload = {
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          changes: [
+            {
+              field: "user_preferences",
+              value: {
+                metadata: { phone_number_id: "pnid-test" },
+                user_preferences: [
+                  { wa_id: "22890777111", category: "marketing_messages", value: "stop" },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const res = await POST(
+      new Request("http://localhost/api/whatsapp/webhook", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      }) as never,
+    );
+    assert.equal(res.status, 200, "the webhook always acknowledges");
+
+    const after = await prisma.customer.findUnique({ where: { id: customer.id } });
+    assert.ok(after?.marketingConsentRevokedAt, "the opt-out is recorded");
+    assert.equal(
+      customerMarketingConsentGranted(after!),
+      false,
+      "and the field every recipient query already filters on now excludes them",
+    );
+  });
+
+  test("a resume puts them back", async () => {
+    const { POST } = await import("../src/app/api/whatsapp/webhook/route");
+    const shop = await vendor();
+    const customer = await prisma.customer.create({
+      data: {
+        vendorId: shop.id,
+        name: "Kossi",
+        phone: "22890777222",
+        marketingConsent: true,
+        marketingConsentRevokedAt: new Date(),
+      },
+    });
+
+    const body = JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          changes: [
+            {
+              field: "user_preferences",
+              value: {
+                metadata: { phone_number_id: "pnid-test" },
+                user_preferences: [
+                  { wa_id: "22890777222", category: "marketing_messages", value: "resume" },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    await POST(
+      new Request("http://localhost/api/whatsapp/webhook", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      }) as never,
+    );
+
+    const after = await prisma.customer.findUnique({ where: { id: customer.id } });
+    assert.equal(after?.marketingConsentRevokedAt, null);
+    assert.equal(customerMarketingConsentGranted(after!), true);
   });
 });

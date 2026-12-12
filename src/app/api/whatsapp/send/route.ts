@@ -46,6 +46,11 @@ export async function POST(req: NextRequest) {
   const isAuthError = Boolean(
     result.error && (result.error.includes("401") || result.error.includes('"code":190')),
   );
+  // The gateway now resolves the window before sending, so "skipped" means it
+  // already decided no template can carry this message. Reaching for the
+  // sandbox template here would announce a French order in English under
+  // Meta's sample business name — so this fallback is for a real send failure
+  // only, never for a refusal.
   if (result.status === "failed" && !b.templateName && !isAuthError) {
     const todayStr = new Date().toLocaleDateString("en-US", {
       month: "short",
@@ -88,8 +93,17 @@ export async function POST(req: NextRequest) {
       "Token Meta Cloud API expiré ou invalide (Code 190 / 401). Générez un nouveau Access Token dans Meta for Developers → WhatsApp → API Setup, collez-le dans le champ « Meta Cloud API Access Token » ci-dessus, puis enregistrez.";
   }
 
+  // A refusal is not a success. Reporting ok:true for "skipped" made the
+  // dashboard say "Message envoyé." about a message that was never sent.
+  if (result.status === "skipped") {
+    friendlyError =
+      friendlyError ||
+      "Hors de la fenêtre de 24 h, Meta ne délivre qu'un modèle approuvé. " +
+        "Ce message n'est pas parti : enregistrez un modèle pour ce type d'envoi.";
+  }
+
   return NextResponse.json({
-    ok: result.status !== "failed",
+    ok: result.status !== "failed" && result.status !== "skipped",
     status: result.status,
     provider: result.provider,
     inWindow: result.inWindow, // true ⇒ sent free

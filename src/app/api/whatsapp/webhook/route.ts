@@ -248,11 +248,30 @@ type MetaContact = {
   user_id?: string;
   profile?: { name?: string };
 };
+/**
+ * A buyer pressing "Stop marketing messages" in WhatsApp.
+ *
+ * Meta's own control only blocks marketing TEMPLATES (error 131050). A
+ * free-form message inside an open window is delivered regardless, because a
+ * free-form send carries no category for Meta to check — so the only thing
+ * standing between a buyer who opted out and Japora's next promotional text
+ * is Japora. Meta's policy still binds the shop: "You must respect all
+ * requests by a person to block, discontinue, or otherwise opt out."
+ */
+type MetaUserPreference = {
+  wa_id?: string;
+  detail?: string;
+  category?: string;
+  /** "stop" or "resume". */
+  value?: string;
+  timestamp?: string;
+};
 type MetaValue = {
   metadata?: { phone_number_id?: string };
   contacts?: MetaContact[];
   messages?: MetaMessage[];
   statuses?: MetaStatus[];
+  user_preferences?: MetaUserPreference[];
 };
 
 function extractText(m: MetaMessage): string {
@@ -300,6 +319,36 @@ export async function POST(req: NextRequest) {
       for (const change of entry.changes ?? []) {
         const value = change.value;
         const phoneNumberId = value?.metadata?.phone_number_id;
+
+        // Honour a marketing opt-out before anything else in this change.
+        //
+        // Revoked for EVERY shop that has this buyer as a customer, with no
+        // vendor filter. On Japora's shared number several shops sit behind
+        // one WhatsApp business number, and Meta's opt-out is per business
+        // number — so the buyer has opted out of all of them. Even on a
+        // dedicated line, over-suppressing honours what the person asked for
+        // and under-suppressing breaks the policy the shop is bound by, so
+        // the broad read is the safe one.
+        for (const pref of value?.user_preferences ?? []) {
+          const prefPhone = digitsOnly(pref.wa_id ?? "");
+          if (!prefPhone || !pref.value) continue;
+          const stopping = pref.value.toLowerCase() === "stop";
+          try {
+            // Reuses the field the broadcast and campaign recipient queries
+            // already filter on, so one write suppresses every path at once.
+            const r = await prisma.customer.updateMany({
+              where: { phone: prefPhone },
+              data: { marketingConsentRevokedAt: stopping ? new Date() : null },
+            });
+            logger.info("whatsapp.user_preference", {
+              value: pref.value,
+              category: pref.category,
+              customersUpdated: r.count,
+            });
+          } catch (e) {
+            logger.warn("whatsapp.user_preference_failed", { error: String(e) });
+          }
+        }
 
         for (const s of value?.statuses ?? []) {
           if (s.id && s.status) {
@@ -439,6 +488,22 @@ export async function POST(req: NextRequest) {
               ctwaSourceId: m.referral?.source_id ?? null,
               bsuid: contact?.user_id ?? null,
             });
+
+            // Mirror the Business-Scoped User ID onto the customer record too.
+            // It is the only identifier that survives a buyer changing phone
+            // number, and Meta's own order webhook warns that a phone-only
+            // integration can miss orders — so the column is worth nothing
+            // unless something fills it.
+            if (contact?.user_id) {
+              await prisma.customer
+                .updateMany({
+                  where: { vendorId, phone: digitsOnly(from), bsuid: null },
+                  data: { bsuid: contact.user_id },
+                })
+                .catch((e) => {
+                  logger.warn("whatsapp.webhook.bsuid_persist_failed", { error: String(e) });
+                });
+            }
           }
 
           if (!vendorId) {

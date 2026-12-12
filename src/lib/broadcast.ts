@@ -389,6 +389,7 @@ export async function processBroadcastQueue(limit = QUEUE_BATCH_SIZE): Promise<{
             // template mode above; this branch now says so instead of
             // collecting 131047s nobody reads.
             category: "marketing",
+            quietDiagnostic: true,
             body: personalizeBroadcastMessage(recipient.broadcast.body, values),
             broadcastId: recipient.broadcastId,
           });
@@ -400,7 +401,8 @@ export async function processBroadcastQueue(limit = QUEUE_BATCH_SIZE): Promise<{
             ? {
                 status: "failed",
                 error:
-                  "Fenêtre de 24 h fermée et aucun modèle marketing approuvé : Meta ne délivre pas ce message.",
+                  "Ce client n'a pas écrit depuis plus de 24 h. Hors de cette fenêtre, " +
+                  "Meta ne délivre qu'un modèle approuvé : passez le message en mode modèle.",
               }
             : { status: result.status === "stubbed" ? "stubbed" : "sent", sentAt: new Date() },
       });

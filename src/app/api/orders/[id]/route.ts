@@ -7,6 +7,7 @@ import { enqueue, kickDrain } from "@/lib/bus";
 import { crossedToZero, stockDepleted } from "@/lib/catalog-events";
 import { recordConfirmedOrder } from "@/lib/funnel";
 import { sendToBuyer, sendWhatsAppInteractive } from "@/lib/whatsapp";
+import { orderConfirmationComponents } from "@/lib/whatsapp-templates";
 import { parseWhatsAppAssistantConfig } from "@/lib/whatsapp-config";
 import { parseDealNote } from "@/lib/bot";
 import { createForUnpaidOrder } from "@/lib/receivables";
@@ -228,29 +229,33 @@ export async function PATCH(req: NextRequest, { params }: Params) {
             ],
       });
       if (ir.status === "failed") {
-        // This used to send bare text, then — only on a CONFIRMED order —
-        // fall back to `jaspers_market_order_confirmation_v1` in en_US, which
-        // is Meta's sample-business template and almost certainly not
-        // registered for this shop, announced in English to a French-speaking
-        // buyer. The gateway resolves the window once and picks the shop's own
-        // registered template when there is one.
+        // This used to send bare text, then — only on a CONFIRMED order — fall
+        // back to `jaspers_market_order_confirmation_v1` in en_US, which is
+        // Meta's sample-business template, announced in English to a
+        // French-speaking buyer.
+        //
+        // The CONFIRMED condition has to stay. An order_confirmation template
+        // says the order is confirmed, in wording Meta approved; handing it a
+        // CANCELLED transition would tell the buyer the opposite of what
+        // happened. For every other status there is no template to fall back
+        // on, so out of window the gateway refuses and says so — which is the
+        // truth, and better than announcing a cancellation as a confirmation.
+        const isConfirmation = newStatus === "CONFIRMED";
         await sendToBuyer({
           vendorId: vendor.id,
           to: targetPhone,
           body: msgBody,
           orderId: id,
           category: "utility",
-          purpose: "order_confirmation",
-          components: [
-            {
-              type: "body",
-              parameters: [
-                { type: "text", text: order.customerName || "Client" },
-                { type: "text", text: id.slice(-6).toUpperCase() },
-                { type: "text", text: new Date().toLocaleDateString("fr-FR") },
-              ],
-            },
-          ],
+          ...(isConfirmation
+            ? {
+                purpose: "order_confirmation" as const,
+                components: orderConfirmationComponents(
+                  order.customerName || "Client",
+                  id,
+                ),
+              }
+            : {}),
         });
       }
     } catch (e) {

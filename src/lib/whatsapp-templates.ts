@@ -59,3 +59,28 @@ export function resolveTemplate(purpose: TemplatePurpose): ResolvedTemplate | nu
 
   return { name, languageCode };
 }
+
+/**
+ * The body parameters an `order_confirmation` template is registered with.
+ *
+ * Both call sites that send this template — a new order, and a transition to
+ * CONFIRMED — must pass the same shape, in the same order. They did not: one
+ * sent three parameters and the other sent none, so whichever shape the shop
+ * registered in WhatsApp Manager, Meta rejected the other call site. A
+ * template's parameter list is part of its contract, so it lives here with the
+ * name rather than being written out at each send.
+ *
+ * Positions: {{1}} customer name · {{2}} order reference · {{3}} date.
+ */
+export function orderConfirmationComponents(customerName: string, orderId: string) {
+  return [
+    {
+      type: "body",
+      parameters: [
+        { type: "text", text: customerName || "Client" },
+        { type: "text", text: orderId.slice(-6).toUpperCase() },
+        { type: "text", text: new Date().toLocaleDateString("fr-FR") },
+      ],
+    },
+  ];
+}

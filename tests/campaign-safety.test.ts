@@ -33,7 +33,7 @@ const {
 const { normalizePhone } = require("../src/lib/otp") as typeof import("../src/lib/otp");
 const { getProvider, isLiveMode, sendWhatsAppInteractive, sendWhatsAppTemplate } = require("../src/lib/whatsapp") as typeof import("../src/lib/whatsapp");
 const { dispatchBroadcast, queueBroadcast, processBroadcastQueue } = require("../src/lib/broadcast") as typeof import("../src/lib/broadcast");
-const { recordInbound, FREE_ENTRY_WINDOW_MS } = require("../src/lib/whatsapp-window") as typeof import("../src/lib/whatsapp-window");
+const { recordInbound } = require("../src/lib/whatsapp-window") as typeof import("../src/lib/whatsapp-window");
 
 after(async () => {
   await prisma.$disconnect();
@@ -43,13 +43,17 @@ after(async () => {
  * Put every one of this shop's customers in a state where a marketing message
  * can actually be delivered.
  *
- * Since the window gateway landed, a marketing dispatch to a buyer with no
- * open WhatsApp window is refused before it reaches the network — correctly,
- * because Meta would not deliver it either. These suites exist to test
- * approval binding, consent and dedup logic, not window mechanics (that is
+ * Since the window gateway landed, a dispatch to a buyer with no open WhatsApp
+ * window is refused before it reaches the network — correctly, because Meta
+ * would not deliver it either. These suites exist to test approval binding,
+ * consent and dedup logic, not window mechanics (that is
  * tests/whatsapp-window.test.ts), so they put each buyer in the state a real
- * one is in when a nudge is worth sending: arrived from a Click-to-WhatsApp
- * ad, inside the 7-day free entry window.
+ * one is in when a nudge is worth sending: they wrote recently.
+ *
+ * An ordinary inbound message, deliberately — not a Click-to-WhatsApp
+ * referral. Forcing the free-entry window meant every green test here ran
+ * through that one branch and none exercised the plain window real traffic
+ * takes.
  */
 async function reachable(vendorId: string) {
   const customers = await prisma.customer.findMany({
@@ -58,12 +62,8 @@ async function reachable(vendorId: string) {
   });
   for (const c of customers) {
     if (!c.phone) continue;
-    await recordInbound({ vendorId, phone: c.phone, ctwaClid: `clid-${c.phone}` });
+    await recordInbound({ vendorId, phone: c.phone });
   }
-  await prisma.buyerWindow.updateMany({
-    where: { vendorId },
-    data: { freeEntryExpiresAt: new Date(Date.now() + FREE_ENTRY_WINDOW_MS) },
-  });
 }
 
 

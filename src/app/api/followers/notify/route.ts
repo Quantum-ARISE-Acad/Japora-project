@@ -61,6 +61,7 @@ export async function POST(req: NextRequest) {
         vendorId: vendor.id,
         to: f.phone,
         category: "marketing",
+        quietDiagnostic: true,
         body: message,
       });
       if (r.status !== "skipped" && r.status !== "failed") sent++;

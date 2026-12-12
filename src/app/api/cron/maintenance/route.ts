@@ -59,10 +59,14 @@ async function retryFailedSends(): Promise<{ retried: number; failedAgain: numbe
       // semantics and belongs in its own change. Until then the behaviour is
       // unchanged: a message that failed with 131047 is retried as free-form
       // text and fails again, bounded by RETRY_LOOKBACK_MS and RETRY_BATCH.
+      // A failed row stores `${body}\n[ERROR: …]` (src/lib/whatsapp.ts), and the
+      // `NOT body startsWith "["` filter above does not catch it because the
+      // row starts with the message text. So this loop was re-sending Meta's
+      // error text to the buyer, appended to their message.
       const r = await sendWhatsApp({
         vendorId: m.vendorId,
         to: m.contact,
-        body: m.body,
+        body: m.body.replace(/\n\[ERROR:[\s\S]*$/, ""),
         orderId: m.orderId,
       });
       if (r.status === "failed") failedAgain++;

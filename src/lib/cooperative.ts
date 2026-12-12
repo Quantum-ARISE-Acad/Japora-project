@@ -263,7 +263,7 @@ export async function inviteByPhones(opts: {
   // "accepted by the API".
   const send =
     opts.send ?? ((m: { vendorId: string; to: string; body: string }) =>
-      sendToBuyer({ ...m, category: "marketing" }));
+      sendToBuyer({ ...m, category: "marketing", quietDiagnostic: true }));
   let acceptedByApi = 0;
   let simulated = 0;
   const failedPhones: string[] = [];

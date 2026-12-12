@@ -118,6 +118,12 @@ export default function PaymentLinksClient({
         setCustomerPhone("");
         if (data.whatsappSent) {
           showToast(tr("Lien créé et envoyé au client via WhatsApp Cloud API !", "Link created and sent to the customer via WhatsApp Cloud API!"));
+        } else if (data.whatsappError) {
+          // The link exists; WhatsApp refused to carry it. Say both.
+          showToast(tr(
+            "Lien créé. Il n'est pas parti sur WhatsApp : copiez-le et envoyez-le vous-même.",
+            "Link created. WhatsApp would not deliver it — copy it and send it yourself.",
+          ));
         } else {
           showToast(tr("Lien de paiement FedaPay créé avec succès !", "FedaPay payment link created successfully!"));
         }
@@ -145,7 +151,7 @@ export default function PaymentLinksClient({
       });
       const data = await res.json().catch(() => ({}));
       setWaSending(false);
-      if (res.ok) {
+      if (res.ok && data.ok !== false) {
         setWaModalLink(null);
         setWaPhone("");
         setWaName("");

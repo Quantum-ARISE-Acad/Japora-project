@@ -89,6 +89,13 @@ SELECT
     CURRENT_TIMESTAMP
 FROM "WhatsAppMessage" m
 WHERE m."direction" = 'IN'
+  -- Only REAL inbound messages. The dashboard's assistant console writes an
+  -- inbound row for every line the merchant types into it, and those must not
+  -- grant a window with a buyer who never wrote. Rows written before this
+  -- migration carry status 'received' from both paths, so the oldest simulator
+  -- rows are indistinguishable and will be backfilled; from here on they are
+  -- marked 'simulated' and excluded.
+  AND m."status" = 'received'
   AND regexp_replace(m."contact", '[^0-9]', '', 'g') <> ''
 GROUP BY m."vendorId", regexp_replace(m."contact", '[^0-9]', '', 'g')
 ON CONFLICT ("vendorId", "phone") DO NOTHING;

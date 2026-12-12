@@ -656,11 +656,16 @@ export async function dispatchRecoveryCampaign(
     return { status: "approval_required", sent: 0, failed: 0, reason: "dispatch_already_claimed" };
   }
 
+  // This limit exists to stop Japora pestering a buyer, so it must count
+  // messages that REACHED them. A row the gateway refused never left the
+  // building; counting it meant two refusals used up a buyer's whole weekly
+  // allowance and blocked the nudge that would finally have been delivered.
   const weeklyMessages = await prisma.whatsAppMessage.count({
     where: {
       vendorId,
       direction: "OUT",
       contact: preview.phone,
+      status: { notIn: ["failed", "skipped"] },
       createdAt: { gte: new Date(Date.now() - RECOVERY_WINDOW_MS) },
     },
   });

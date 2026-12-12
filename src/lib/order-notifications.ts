@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
-import { formatMoney } from "@/lib/utils";
+import { formatMoney, digitsOnly } from "@/lib/utils";
 import { sendToBuyer } from "@/lib/whatsapp";
 
 const BUYER_PREFIX = "✅ *Paiement reçu";
@@ -18,9 +18,18 @@ const VENDOR_PREFIX = "💰 *Commande payée";
  * 131047 and nobody saw it. As a utility message it goes free-form when the
  * window is open and falls back to an approved template when it is not.
  *
- * A send the gateway refuses is recorded with status `skipped`, which the
- * dedupe below counts as handled: one visible refusal and a diagnostic for the
- * merchant, rather than a receipt re-attempted on every webhook redelivery.
+ * The replay guard matches on the RECIPIENT, not on the message body. Body
+ * matching looked fine and was not: a template send stores its body as
+ * `[template:<name>]`, which starts with no prefix we would recognise, so
+ * every webhook redelivery sent another billed template to both parties. And
+ * a refusal keeps the original text, so it DID match — one refusal suppressed
+ * that order's receipt for good, including after the merchant registered the
+ * template that would have delivered it.
+ *
+ * A refusal is therefore not "handled": `skipped` rows are excluded here, so
+ * the receipt is attempted again once a template exists. The gateway updates
+ * its skip row in place rather than inserting another, so retrying costs one
+ * row per recipient per order, not one per redelivery.
  */
 export async function notifyOrderPaid(orderId: string, via?: string): Promise<void> {
   try {
@@ -38,17 +47,20 @@ export async function notifyOrderPaid(orderId: string, via?: string): Promise<vo
     if (!order) return;
 
     const sent = await prisma.whatsAppMessage.findMany({
-      where: { orderId, direction: "OUT", status: { not: "failed" } },
-      select: { body: true },
+      where: { orderId, direction: "OUT", status: { notIn: ["failed", "skipped"] } },
+      select: { contact: true },
     });
-    const already = (prefix: string) => sent.some((m) => m.body.startsWith(prefix));
+    const alreadyTold = (phone: string) => {
+      const target = digitsOnly(phone);
+      return !!target && sent.some((m) => digitsOnly(m.contact) === target);
+    };
 
     const ref = `#${order.id.slice(-6).toUpperCase()}`;
     const amount = formatMoney(order.totalCents, order.vendor.currency || "XOF");
     const method = via ? ` via ${via}` : "";
 
     const buyer = order.customerPhone.replace(/\D/g, "");
-    if (buyer && !already(BUYER_PREFIX)) {
+    if (buyer && !alreadyTold(buyer)) {
       await sendToBuyer({
         vendorId: order.vendorId,
         to: buyer,
@@ -65,7 +77,7 @@ export async function notifyOrderPaid(orderId: string, via?: string): Promise<vo
     }
 
     const vendorPhone = (order.vendor.whatsappNumber || order.vendor.phone || "").replace(/\D/g, "");
-    if (vendorPhone && !already(VENDOR_PREFIX)) {
+    if (vendorPhone && vendorPhone !== buyer && !alreadyTold(vendorPhone)) {
       await sendToBuyer({
         vendorId: order.vendorId,
         to: vendorPhone,

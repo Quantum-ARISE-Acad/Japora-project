@@ -5,6 +5,7 @@ import { NextRequest } from "next/server";
 import { prisma } from "../src/lib/db";
 import { syncActiveVendorWhatsAppBinding } from "../src/lib/auth";
 import { notifyOrderPaid } from "../src/lib/order-notifications";
+import { recordInbound } from "../src/lib/whatsapp-window";
 import { GET as metrics } from "../src/app/api/metrics/route";
 
 after(async () => {
@@ -80,6 +81,12 @@ describe("WhatsApp receipts when an order is paid (T-DEV-07)", () => {
       },
     });
 
+    // Both parties must have written for a free-form receipt to be
+    // deliverable. Without this the test still saw two rows and the right
+    // bodies — but both were refusals, so it passed while nothing was sent.
+    await recordInbound({ vendorId: shop.id, phone: "22890112233" });
+    await recordInbound({ vendorId: shop.id, phone: "22890000001" });
+
     await notifyOrderPaid(order.id, "T-Money");
     await notifyOrderPaid(order.id, "T-Money");
 
@@ -89,9 +96,69 @@ describe("WhatsApp receipts when an order is paid (T-DEV-07)", () => {
     const seller = messages.find((m) => m.contact === "22890000001");
     assert.ok(buyer, "buyer receipt sent to the digits-only number");
     assert.ok(seller, "vendor alert sent");
+    assert.notEqual(buyer.status, "skipped", "the receipt was actually sent, not refused");
+    assert.notEqual(seller.status, "skipped", "the alert was actually sent, not refused");
     assert.match(buyer.body, /Paiement reçu/);
     assert.match(buyer.body, /6[\s,.\u202f]?000/);
     assert.match(seller.body, /Commande payée/);
+  });
+
+  test("a receipt refused for a closed window is retried once a template exists", async () => {
+    // The old dedupe matched the message body, so a refusal — which keeps the
+    // original text — counted as "already notified" and suppressed that
+    // order's receipt for good, including after the merchant did exactly what
+    // the diagnostic asked and registered a template.
+    const shop = await vendor();
+    const order = await prisma.order.create({
+      data: {
+        vendorId: shop.id,
+        customerName: "Kodjo",
+        customerPhone: "22890554433",
+        status: "PAID",
+        totalCents: 450000,
+        paidCents: 450000,
+      },
+    });
+
+    await notifyOrderPaid(order.id, "Flooz");
+    await notifyOrderPaid(order.id, "Flooz");
+    let rows = await prisma.whatsAppMessage.findMany({ where: { orderId: order.id } });
+    assert.ok(
+      rows.every((m) => m.status === "skipped"),
+      "nobody has written, so nothing can be delivered",
+    );
+    assert.equal(rows.length, 2, "a replayed webhook updates the refusal instead of adding one");
+
+    const previous = {
+      buyer: process.env.WA_TPL_PAYMENT_RECEIVED_BUYER,
+      seller: process.env.WA_TPL_PAYMENT_RECEIVED_VENDOR,
+    };
+    process.env.WA_TPL_PAYMENT_RECEIVED_BUYER = "paiement_recu";
+    process.env.WA_TPL_PAYMENT_RECEIVED_VENDOR = "paiement_recu_vendeur";
+    try {
+      await notifyOrderPaid(order.id, "Flooz");
+      rows = await prisma.whatsAppMessage.findMany({ where: { orderId: order.id } });
+      const delivered = rows.filter((m) => m.status !== "skipped");
+      assert.equal(delivered.length, 2, "both receipts go out once a template is registered");
+      assert.ok(delivered.every((m) => m.body.startsWith("[template:")));
+
+      // And they are not sent a second time.
+      await notifyOrderPaid(order.id, "Flooz");
+      const after = await prisma.whatsAppMessage.findMany({ where: { orderId: order.id } });
+      assert.equal(
+        after.filter((m) => m.status !== "skipped").length,
+        2,
+        "a template receipt is deduped by recipient, not by body text",
+      );
+    } finally {
+      for (const [k, v] of [
+        ["WA_TPL_PAYMENT_RECEIVED_BUYER", previous.buyer],
+        ["WA_TPL_PAYMENT_RECEIVED_VENDOR", previous.seller],
+      ] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   test("an unknown order is ignored without throwing", async () => {

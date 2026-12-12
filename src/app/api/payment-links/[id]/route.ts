@@ -96,10 +96,13 @@ export async function PATCH(
       });
 
       return NextResponse.json({
-        ok: true,
+        ok: waRes.status !== "skipped" && waRes.status !== "failed",
         whatsappStatus: waRes.status,
         provider: waRes.provider,
-        error: waRes.error,
+        error:
+          waRes.status === "skipped"
+            ? "Hors de la fenêtre de 24 h, Meta ne délivre qu'un modèle approuvé : le lien n'est pas parti sur WhatsApp. Copiez-le et envoyez-le vous-même."
+            : waRes.error,
       });
     }
 

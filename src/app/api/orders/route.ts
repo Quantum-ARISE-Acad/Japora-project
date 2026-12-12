@@ -16,6 +16,7 @@ import { sendEmail } from "@/lib/email";
 import { buyerOrderConfirmationEmail } from "@/lib/email-templates";
 import { publicOrigin } from "@/lib/public-origin";
 import { sendToBuyer } from "@/lib/whatsapp";
+import { orderConfirmationComponents } from "@/lib/whatsapp-templates";
 import { formatMoney } from "@/lib/utils";
 import { calculateDeliveryFee, parseDeliveryZones } from "@/lib/delivery";
 import { resolveRequestOrigin } from "@/lib/payments/fedapay";
@@ -311,6 +312,9 @@ export async function POST(req: NextRequest) {
         orderId: order.id,
         category: "utility",
         purpose: "order_confirmation",
+        // Same parameter list as the CONFIRMED transition sends, or one of the
+        // two would be rejected by Meta whatever the shop registered.
+        components: orderConfirmationComponents(customerName || "Client", order.id),
         body: isCod
           ? `🛍️ *Commande enregistrée chez ${vendor.shopName} !*\n\n` +
             `Réf : *#${order.id.slice(-6).toUpperCase()}*\n` +
