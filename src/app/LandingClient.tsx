@@ -157,7 +157,7 @@ export default function LandingClient({
                     {tr("Réponse Bot", "Bot Reply")}
                   </div>
                   <div className="a-num text-xs font-bold text-arctic-900">
-                    &lt; 2 sec (24h/24)
+                    {tr("Automatique, 24h/24", "Automatic, 24/7")}
                   </div>
                 </div>
                 <div className="rounded-shape-md bg-white/75 px-2 py-2 sm:px-2.5">
@@ -294,8 +294,6 @@ export default function LandingClient({
                 {[
                   { name: "T-Money", region: "Togocom" },
                   { name: "Flooz", region: "Moov" },
-                  { name: "Celtiis", region: "Togo" },
-                  { name: "MTN MoMo", region: tr("Mobile Money", "Mobile Money") },
                   { name: "Visa / Mastercard", region: tr("Carte", "Card") },
                   { name: tr("À la livraison", "On delivery"), region: tr("Espèces", "Cash") },
                 ].map((p) => (
@@ -348,10 +346,10 @@ export default function LandingClient({
                   },
                   {
                     icon: "wallet" as SaasIconName,
-                    title: tr("Le paiement reste dans le fil", "Payment stays in the thread"),
+                    title: tr("Le lien de paiement arrive dans le fil", "The payment link arrives in the thread"),
                     body: tr(
-                      "T-Money, Flooz, Wave. Pas de redirection, pas de lien perdu dans dix messages.",
-                      "T-Money, Flooz, Wave. No redirect, no link lost ten messages up."
+                      "T-Money ou Flooz. Un seul lien, envoyé dans la conversation, et la confirmation revient au même endroit.",
+                      "T-Money or Flooz. One link, sent in the chat, and the confirmation comes back to the same place."
                     ),
                   },
                   {
@@ -625,84 +623,6 @@ export default function LandingClient({
                 ))}
               </ul>
             </div>
-          </div>
-        </section>
-
-        {/* ============================================================
-         * 6. MERCHANT STORIES
-         * ============================================================ */}
-        <section className="mb-20" data-reveal-group>
-          <div className="mx-auto mb-8 max-w-xl text-center" data-reveal="up">
-            <span className="a-eyebrow">
-              {tr("Témoignages Commerçants", "Merchant Stories")}
-            </span>
-            <h2 className="a-headline-lg mt-1 text-arctic-900">
-              {tr(
-                "Ils développent leur activité chaque jour avec Japora",
-                "Growing their business every day with Japora"
-              )}
-            </h2>
-          </div>
-
-          <div className="grid gap-6 sm:grid-cols-3">
-            {[
-              {
-                quote: tr(
-                  "Mes clientes choisissent leur taille et paient par T-Money. Je gagne deux heures par jour.",
-                  "My customers pick their size and pay by T-Money. I get two hours back a day."
-                ),
-                author: "Afiwa M.",
-                role: tr("Mode, Bazin & Prêt-à-porter", "Fashion & Ready-to-Wear"),
-                city: "Lomé (Adawlato)",
-                metric: tr("+42% de ventes suivies", "+42% tracked sales"),
-              },
-              {
-                quote: tr(
-                  "Le bot répond aux prix pendant que je dors. Le matin, je prépare les livraisons.",
-                  "The bot answers price checks while I sleep. In the morning I pack the deliveries."
-                ),
-                author: "Moussa D.",
-                role: tr(
-                  "Smartphones & Accessoires High-Tech",
-                  "Smartphones & Tech Accessories"
-                ),
-                city: "Cotonou (Dantokpa)",
-                metric: tr("Réponse auto < 2 sec", "Auto-reply < 2 sec"),
-              },
-              {
-                quote: tr(
-                  "Les acomptes ont réglé les faux rendez-vous. Elles paient 30 % sur Flooz avant l'envoi.",
-                  "Deposits ended the no-shows. They pay 30% on Flooz before it ships."
-                ),
-                author: "Fanta K.",
-                role: tr("Cosmétiques naturels & Mèches", "Natural Cosmetics & Beauty"),
-                city: "Abidjan (Treichville)",
-                metric: tr("0 impayé à la livraison", "0 unpaid deliveries"),
-              },
-            ].map((t) => (
-              <div
-                key={t.author} data-reveal="up"
-                className="glass glass-edge flex flex-col justify-between rounded-shape-xl p-6"
-              >
-                <div>
-                  <div className="mb-3 inline-block rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                    {t.metric}
-                  </div>
-                  <p className="text-xs italic leading-relaxed text-arctic-800 sm:text-sm">
-                    &ldquo;{t.quote}&rdquo;
-                  </p>
-                </div>
-                <div className="mt-5 border-t border-arctic-200/60 pt-3">
-                  <div className="text-xs font-bold text-arctic-900">{t.author}</div>
-                  <div className="mt-0.5 flex items-center gap-1 text-[11px] text-arctic-600">
-                    <span>{t.role}</span>
-                    <span>·</span>
-                    <SaasIcon name="map-pin" size={11} className="text-brand-dark" />
-                    <span>{t.city}</span>
-                  </div>
-                </div>
-              </div>
-            ))}
           </div>
         </section>
 

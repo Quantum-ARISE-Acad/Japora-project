@@ -424,7 +424,7 @@ export default function HowToUseClient() {
         <section className="mb-20 mt-4">
           <div className="glass glass-edge mx-auto max-w-xl rounded-shape-xl p-8 text-center shadow-elev-2">
             <div className="a-eyebrow">
-              {tr("Disponibilité de votre vitrine", "Storefront & Bot Uptime")}
+              {tr("Disponibilité de votre vitrine", "Your storefront, always open")}
             </div>
             <div className="mt-2 flex items-end justify-center gap-1.5">
               <span
@@ -607,8 +607,8 @@ export default function HowToUseClient() {
             </span>
             <h2 className="a-headline-lg mt-1 text-arctic-900">
               {tr(
-                "Comment Japora vous fait gagner 3 heures par jour",
-                "How Japora saves you 3 hours every single day"
+                "Ce que Japora fait pendant que vous vendez",
+                "What Japora does while you are selling"
               )}
             </h2>
           </div>

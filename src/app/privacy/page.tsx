@@ -23,8 +23,8 @@ export default function PrivacyPage() {
             </h1>
             <p className="mt-1 text-xs text-arctic-600">
               {tr(
-                "Dernière mise à jour : Novembre 2026",
-                "Last updated: November 2026"
+                "Dernière mise à jour : Décembre 2026",
+                "Last updated: December 2026"
               )}
             </p>
           </header>
@@ -78,6 +78,18 @@ export default function PrivacyPage() {
                 </li>
                 <li>
                   <strong>
+                    {tr(
+                      "Conversations WhatsApp :",
+                      "WhatsApp conversations:"
+                    )}
+                  </strong>{" "}
+                  {tr(
+                    "le contenu des messages échangés entre votre boutique et vos clients — texte, notes vocales et photos envoyées dans la conversation. Les notes vocales sont transcrites et les photos analysées pour que l'assistant puisse y répondre.",
+                    "the content of messages between your shop and your customers — text, voice notes, and photos sent in the chat. Voice notes are transcribed and photos analysed so the assistant can answer them."
+                  )}
+                </li>
+                <li>
+                  <strong>
                     {tr("Journaux techniques :", "Technical logs:")}
                   </strong>{" "}
                   {tr(
@@ -127,8 +139,8 @@ export default function PrivacyPage() {
             >
               <p>
                 {tr(
-                  "Vos données ne sont partagées qu'avec les infrastructures strictement nécessaires au service : hébergement sécurisé, base de données PostgreSQL, stockage d'images (S3/R2), API officielle WhatsApp Cloud et passerelles de paiement Mobile Money (PayGate Global, CinetPay, Flutterwave, Paystack, M-Pesa). ",
-                  "Your data is shared only with infrastructure strictly necessary for the service: secure hosting, PostgreSQL database, image storage (S3/R2), official WhatsApp Cloud API, and Mobile Money payment gateways (PayGate Global, CinetPay, Flutterwave, Paystack, M-Pesa). "
+                  "Vos données ne sont partagées qu'avec les infrastructures strictement nécessaires au service : hébergement sécurisé, base de données PostgreSQL, stockage d'images (S3/R2), API officielle WhatsApp Cloud et la passerelle de paiement Mobile Money utilisée par votre boutique — aujourd'hui FedaPay. Si nous en ajoutons une autre, elle sera nommée ici avant d'être utilisée. Selon la configuration de votre boutique ou celle de Japora, deux autres services peuvent intervenir : un fournisseur d'identité pour la connexion (Clerk) et un service d'envoi d'e-mails transactionnels (Resend). Sans clés configurées, la connexion et les e-mails restent internes à Japora. ",
+                  "Your data is shared only with infrastructure strictly necessary for the service: secure hosting, PostgreSQL database, image storage (S3/R2), official WhatsApp Cloud API, and the Mobile Money payment gateway your shop uses — today, FedaPay. If we add another, it will be named here before it is used. Depending on your shop's configuration or Japora's, two further services may be involved: an identity provider for sign-in (Clerk) and a transactional email service (Resend). With no keys configured, sign-in and email stay inside Japora. "
                 )}
                 <strong>
                   {tr(
@@ -136,6 +148,12 @@ export default function PrivacyPage() {
                     "We never sell your personal data."
                   )}
                 </strong>
+              </p>
+              <p className="mt-3">
+                {tr(
+                  "Assistant IA. Lorsque l'assistant WhatsApp est actif, le contenu des messages que vos clients lui envoient — texte, mais aussi notes vocales et photos — est transmis au fournisseur d'IA configuré, afin d'être compris et de recevoir une réponse. Selon la configuration de votre boutique ou celle de Japora, ce fournisseur est Google (Gemini), Anthropic (Claude) ou OpenAI. Ces transferts ont lieu hors du Togo. Sans fournisseur configuré, aucun contenu ne quitte Japora et l'assistant répond à partir de règles fixes. Si votre boutique utilise un stockage d'images Firebase, les photos de votre catalogue sont hébergées chez Google.",
+                  "AI assistant. When the WhatsApp assistant is active, the content of the messages your customers send it — text, and also voice notes and photos — is sent to the configured AI provider so it can be understood and answered. Depending on your shop's configuration or Japora's, that provider is Google (Gemini), Anthropic (Claude) or OpenAI. These transfers take place outside Togo. With no provider configured, no content leaves Japora and the assistant answers from fixed rules. If your shop uses Firebase image storage, your catalogue photos are hosted by Google."
+                )}
               </p>
             </Section>
 
@@ -163,8 +181,8 @@ export default function PrivacyPage() {
                 <li>
                   <strong>{tr("Supprimer", "Delete")}</strong>{" "}
                   {tr(
-                    "votre compte et vos données depuis la même page.",
-                    "your account and data from the same page."
+                    "votre compte depuis la même page : votre boutique est retirée immédiatement, puis vos données sont conservées 12 mois en cas de litige avant d'être effacées définitivement.",
+                    "your account from the same page: your shop is withdrawn immediately, then your data is kept for 12 months in case of a dispute before being erased for good."
                   )}
                 </li>
                 <li>

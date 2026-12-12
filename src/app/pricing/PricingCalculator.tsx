@@ -89,7 +89,7 @@ export default function PricingCalculator() {
             {fmt(orderAmountXof)}
           </div>
           <div className="mt-1 text-[11px] text-arctic-600">
-            {tr("Via T-Money, Flooz, Wave ou Orange", "Via T-Money, Flooz, Wave, or Orange")}
+            {tr("Via T-Money, Flooz ou MTN MoMo", "Via T-Money, Flooz or MTN MoMo")}
           </div>
         </div>
 

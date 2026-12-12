@@ -103,7 +103,7 @@ export default async function PricingPage() {
           {/* Pro — pay as you sell */}
           <div className="glass glass-edge relative flex flex-col overflow-hidden rounded-shape-xl p-6 sm:p-8 shadow-elev-2">
             <span className="absolute right-4 top-4 a-eyebrow rounded-full bg-brand/15 px-3 py-1">
-              {t("Le plus populaire", "Most popular")}
+              {t("Recommandé", "Recommended")}
             </span>
             <div className="a-eyebrow">{t("Payez à la vente · Paiement intégré", "Pay as you sell · Integrated payments")}</div>
             <div className="mt-3 flex items-end gap-2">
@@ -112,7 +112,7 @@ export default async function PricingPage() {
               </span>
             </div>
             <p className="a-body-sm mt-3 text-arctic-600 leading-relaxed">
-              {t("Encaissez directement dans le chat (T-Money, Flooz, Moov, Orange, Wave). La commission unique Japora est de", "Accept payments directly in chat (T-Money, Flooz, Moov, Orange, Wave). Japora charges a single fee of")}{" "}
+              {t("Encaissez directement dans le chat (T-Money, Flooz, MTN MoMo, Celtiis, carte). La commission unique Japora est de", "Accept payments directly in chat (T-Money, Flooz, MTN MoMo, Celtiis, card). Japora charges a single fee of")}{" "}
               <span className="font-semibold text-brand-dark">
                 {PRICING_FEE_PERCENT}%
               </span>{" "}
@@ -182,7 +182,7 @@ export default async function PricingPage() {
                   [t("Bot WhatsApp 24h/24 & Horaires", "24/7 WhatsApp bot and business hours"), t("Inclus", "Included"), t("Inclus", "Included")],
                   [t("Affiche QR Code pour stand physique", "QR code for physical stalls"), t("Inclus", "Included"), t("Inclus", "Included")],
                   [t("Présence sur le Marketplace public", "Public Marketplace listing"), t("Inclus", "Included"), t("Prioritaire + Badge Vérifié", "Priority + Verified badge")],
-                  [t("Mode d'encaissement", "Payment method"), t("Direct vendeur (0%)", "Direct to seller (0%)"), t("Intégré T-Money / Flooz / Wave (3%)", "Integrated T-Money / Flooz / Wave (3%)")],
+                  [t("Mode d'encaissement", "Payment method"), t("Direct vendeur (0%)", "Direct to seller (0%)"), t("Intégré T-Money / Flooz / MoMo (3%)", "Integrated T-Money / Flooz / MoMo (3%)")],
                   [t("Petites commandes (< 2 000 FCFA)", "Small orders (< 2,000 XOF)"), "0 FCFA", t("0 FCFA (Gratuit)", "0 XOF (Free)")],
                   [t("Plafond de commission par commande", "Commission cap per order"), "—", t("Maximum 1 000 FCFA", "Maximum 1,000 XOF")],
                   [t("Bilan quotidien 18h & Comptabilité P&L", "Daily 6 PM summary and P&L bookkeeping"), t("Inclus", "Included"), t("Inclus", "Included")],

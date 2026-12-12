@@ -269,10 +269,14 @@ async function geminiGenerateDetailed(
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${key}`;
+      // The key goes in a header, not the query string. A URL is the part of
+      // a request that gets logged — by us, by proxies, by error reporters —
+      // so `?key=AIza...` leaks the credential into places nobody treats as
+      // secret. Gemini accepts `x-goog-api-key` for exactly this reason.
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
       const res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
         body: JSON.stringify({
           ...(body.system ? { systemInstruction: { parts: [{ text: body.system }] } } : {}),
           contents: body.contents,

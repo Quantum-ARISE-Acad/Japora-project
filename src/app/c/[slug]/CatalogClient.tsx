@@ -65,6 +65,23 @@ type Step = "cart" | "form" | "success";
 
 const PAGE_SIZE = 12;
 
+/**
+ * A key identifying one cart attempt, so a retry is recognised as the same
+ * order rather than a new one. `crypto.randomUUID` needs a secure context;
+ * the fallback keeps checkout working where it is missing instead of throwing
+ * at the exact moment the buyer is trying to pay.
+ */
+function newOrderKey(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // fall through
+  }
+  return `ck-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
 export default function CatalogClient({
   shopName,
   shopSlug,
@@ -121,6 +138,10 @@ export default function CatalogClient({
   const [fedaCheckoutError, setFedaCheckoutError] = useState("");
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(initialCollectionId);
   const [submitting, setSubmitting] = useState(false);
+  // One key for this cart, so a retry after a lost response returns the order
+  // that already exists instead of placing a second one. It is replaced only
+  // once an order actually lands, which is what makes the next cart a new one.
+  const [orderKey, setOrderKey] = useState(() => newOrderKey());
   const [error, setError] = useState("");
   const [fulfillment, setFulfillment] = useState<"pickup" | "delivery">(
     deliveryEnabled ? "delivery" : "pickup"
@@ -307,6 +328,27 @@ export default function CatalogClient({
     setSubmitting(true);
     setError("");
     setFedaCheckoutError("");
+    try {
+      await placeOrder();
+    } catch {
+      // A rejected fetch — a flapping mobile connection, a suspended tab, an
+      // aborted request — used to throw straight past every setSubmitting
+      // call, leaving the button disabled and reading "Validation…" for good.
+      // The buyer saw nothing else: no error, no summary, no payment link, and
+      // reloading emptied the cart. Retrying is safe because the key above
+      // makes it return the same order rather than a second one.
+      setError(
+        tr(
+          "La connexion a été interrompue. Votre panier est intact — réessayez.",
+          "The connection dropped. Your cart is intact — please try again.",
+        ),
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function placeOrder() {
 
     const paymentLabel =
       paymentMethod === "fedapay"
@@ -338,15 +380,17 @@ export default function CatalogClient({
         fulfillment: deliveryEnabled ? fulfillment : "pickup",
         deliveryZone: fulfillment === "delivery" ? checkoutZone : "",
         sessionId: getSessionId(),
+        idempotencyKey: orderKey,
         items: cart.map((l) => ({ productId: l.productId, size: l.size, qty: l.qty })),
       }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      setSubmitting(false);
       setError(data.error || tr("Impossible de passer la commande.", "Could not place the order."));
       return;
     }
+    // The order exists now, so the next cart needs its own key.
+    setOrderKey(newOrderKey());
 
     const origin = typeof window !== "undefined" ? window.location.origin : "";
     const payUrl = `${origin}/pay/${data.orderId}`;
@@ -397,7 +441,6 @@ export default function CatalogClient({
           }),
         });
         const checkoutData = await checkoutRes.json().catch(() => ({}));
-        setSubmitting(false);
         if (checkoutRes.ok && checkoutData.checkoutUrl) {
           window.location.href = checkoutData.checkoutUrl;
           return;
@@ -418,7 +461,6 @@ export default function CatalogClient({
         body: JSON.stringify({ orderId: data.orderId, provider: "cash", returnUrl: `/pay/${data.orderId}` }),
       }).catch(() => {});
     }
-    setSubmitting(false);
   }
 
   const hasWhatsApp = whatsappNumber.replace(/[^0-9]/g, "").length > 0;

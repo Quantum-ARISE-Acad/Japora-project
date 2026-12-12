@@ -170,3 +170,5 @@ export function newReference(): string {
     .slice(0, 16);
   return `japora_${id}`;
 }
+
+export { advertisedWallets } from "./wallets";

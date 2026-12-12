@@ -4,7 +4,7 @@ import { getCurrentVendor } from "@/lib/auth";
 import { formatMoney, isOrderStatus } from "@/lib/utils";
 import { evaluateAndGrant } from "@/lib/trust";
 import { enqueue, kickDrain } from "@/lib/bus";
-import { crossedToZero, stockDepleted } from "@/lib/catalog-events";
+import { crossedToZero, stockDepleted, claimStock } from "@/lib/catalog-events";
 import { recordConfirmedOrder } from "@/lib/funnel";
 import { sendWhatsApp, sendWhatsAppInteractive, sendWhatsAppTemplate } from "@/lib/whatsapp";
 import { parseWhatsAppAssistantConfig } from "@/lib/whatsapp-config";
@@ -86,6 +86,14 @@ function buildOrderStatusWhatsAppMessage(opts: {
   }
 }
 
+/** Un-cancelling an order whose stock is no longer on the shelf. */
+class RestockShortError extends Error {
+  constructor(public productName: string) {
+    super(`restock short: ${productName}`);
+    this.name = "RestockShortError";
+  }
+}
+
 export async function PATCH(req: NextRequest, { params }: Params) {
   const tr = await getServerTr();
   const vendor = await getCurrentVendor();
@@ -129,7 +137,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     }
   }
 
-  await prisma.$transaction(async (tx) => {
+  const restock = await prisma.$transaction(async (tx) => {
     await tx.order.update({ where: { id }, data });
 
     // For deal orders: stock was not decremented while PENDING (status === NEW).
@@ -137,10 +145,13 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     if (isDealOrder && order.status === "NEW" && newStatus === "CONFIRMED") {
       for (const it of order.items) {
         if (it.productId) {
-          await tx.product.update({
-            where: { id: it.productId },
-            data: { stock: { decrement: it.quantity } },
-          });
+          // This had no stock guard at all — not even a stale one — so
+          // accepting any deal drove the row straight past zero. `partial`
+          // because the vendor has already agreed this price with the buyer:
+          // the accept must not fail, it must not take units that are not
+          // there, and whether the remainder becomes a rejection or a
+          // backorder is a product decision nobody has made yet.
+          await claimStock(tx, it.productId, it.quantity, { partial: true });
         }
       }
     } else if (willCancel && !wasCancelled && !(isDealOrder && order.status === "NEW")) {
@@ -155,11 +166,19 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     } else if (!willCancel && wasCancelled) {
       for (const it of order.items) {
         if (it.productId) {
-          const after = await tx.product.update({
-            where: { id: it.productId },
-            data: { stock: { decrement: it.quantity } },
-          });
-          if (crossedToZero({ decrementedBy: it.quantity, stockAfter: after.stock })) {
+          // All-or-nothing here, unlike the deal-accept above, because this
+          // branch has a MIRROR: the cancel branch increments by the full
+          // `it.quantity`. A partial claim breaks the pair — un-cancel an
+          // order of 3 against a shelf of 1 and it takes 1, then cancelling it
+          // again gives back 3, inventing 2 units out of a toggle. Either the
+          // full quantity comes off or the un-cancel does not happen.
+          const claim = await claimStock(tx, it.productId, it.quantity);
+          if (!claim.claimed) {
+            throw new RestockShortError(it.productName);
+          }
+          // The depletion event needs the product row, not just the count.
+          const after = await tx.product.findUniqueOrThrow({ where: { id: it.productId } });
+          if (crossedToZero({ decrementedBy: claim.decrementedBy, stockAfter: claim.stockAfter })) {
             await enqueue(
               tx,
               stockDepleted(after, vendor, { orderId: id, previousStock: it.quantity }),
@@ -168,7 +187,23 @@ export async function PATCH(req: NextRequest, { params }: Params) {
         }
       }
     }
+    return null;
+  }).catch((e: unknown) => {
+    if (e instanceof RestockShortError) return { short: e.productName } as const;
+    throw e;
   });
+
+  if (restock && "short" in restock) {
+    return NextResponse.json(
+      {
+        error: tr(
+          `Stock insuffisant pour « ${restock.short} » : la commande reste annulée.`,
+          `Not enough stock for "${restock.short}" — the order stays cancelled.`,
+        ),
+      },
+      { status: 409 },
+    );
+  }
 
   if (isDealOrder && order.status === "NEW" && newStatus === "CONFIRMED") {
     await createForUnpaidOrder(prisma, vendor.id, id, {

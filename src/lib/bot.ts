@@ -12,6 +12,7 @@
  */
 
 import { prisma } from "./db";
+import { claimStock } from "./catalog-events";
 import { logger } from "./logger";
 import { formatMoney, digitsOnly } from "./utils";
 import { isOpenNow, parseHours } from "./hours";
@@ -1146,12 +1147,10 @@ async function placeOrder(
       },
     });
 
-    if (product.stock >= qty) {
-      await tx.product.update({
-        where: { id: product.id },
-        data: { stock: { decrement: qty } },
-      });
-    }
+    // `product.stock` here is a snapshot read before this transaction, so two
+    // buyers ordering the last unit through the bot both passed this guard and
+    // both decremented. The predicate belongs in the UPDATE.
+    await claimStock(tx, product.id, qty, { partial: true });
 
     if (cleanPhone) {
       try {
@@ -1286,11 +1285,10 @@ export async function placeDealOrder(opts: {
       },
     });
 
-    if (accepted && opts.product.stock >= qty) {
-      await tx.product.update({
-        where: { id: opts.product.id },
-        data: { stock: { decrement: qty } },
-      });
+    // Same stale-snapshot guard as the order path above, on the deal-accept
+    // branch. `accepted` still gates it — a declined deal takes nothing.
+    if (accepted) {
+      await claimStock(tx, opts.product.id, qty, { partial: true });
     }
 
     if (cleanPhone) {

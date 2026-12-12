@@ -112,7 +112,7 @@ export default function DangerZone({ shopName }: { shopName: string }) {
                 disabled={deleting || confirm !== shopName}
                 className="btn-danger"
               >
-                {deleting ? tr("Suppression…", "Deleting…") : tr("Supprimer définitivement", "Permanently delete")}
+                {deleting ? tr("Suppression…", "Deleting…") : tr("Supprimer mon compte", "Delete my account")}
               </button>
             </div>
           </div>

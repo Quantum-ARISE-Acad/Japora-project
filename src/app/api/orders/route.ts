@@ -10,7 +10,7 @@ import { computeDeposit } from "@/lib/preorder";
 import * as affiliate from "@/lib/affiliate";
 import { attributeOrder } from "@/lib/campaigns";
 import { enqueue, kickDrain } from "@/lib/bus";
-import { crossedToZero, stockDepleted } from "@/lib/catalog-events";
+import { crossedToZero, stockDepleted, claimStock } from "@/lib/catalog-events";
 import { normalizePhone, isValidPhone } from "@/lib/otp";
 import { sendEmail } from "@/lib/email";
 import { buyerOrderConfirmationEmail } from "@/lib/email-templates";
@@ -57,6 +57,19 @@ export async function GET(req: NextRequest) {
  *  - Public catalog checkout: { shopSlug, items, customerName, ... }
  *  - Dashboard manual add:    { source: "manual", items, ... } (requires auth)
  */
+/**
+ * Raised when the conditional decrement finds the shelf already empty, which
+ * is the one way two buyers racing for the last unit is resolved. It aborts
+ * the transaction so the order never exists, and the handler turns it into the
+ * same 409 the pre-flight check returns.
+ */
+class OutOfStockError extends Error {
+  constructor(public productName: string) {
+    super(`out of stock: ${productName}`);
+    this.name = "OutOfStockError";
+  }
+}
+
 export async function POST(req: NextRequest) {
   const tr = await getServerTr();
   const b = await req.json().catch(() => null);
@@ -141,9 +154,46 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: tr("Ajoutez au moins un article.", "Add at least one item.") }, { status: 400 });
   }
 
+  // Idempotency, before any work.
+  //
+  // The storefront mints one key per cart. If the buyer's connection dropped
+  // after the order was written but before the response arrived, their retry
+  // carries the same key and gets the SAME order back — rather than placing a
+  // second one and taking a second unit off the shelf. This is the half that
+  // makes the spinner fix safe: without it, telling the buyer "retry" is an
+  // invitation to double-order.
+  const idempotencyKey =
+    typeof b.idempotencyKey === "string" && b.idempotencyKey.trim()
+      ? b.idempotencyKey.trim().slice(0, 64)
+      : null;
+  if (idempotencyKey) {
+    const already = await prisma.order.findUnique({
+      where: { vendorId_idempotencyKey: { vendorId: vendor.id, idempotencyKey } },
+      // The replay has to answer with the SAME shape as a fresh order. It used
+      // to return only the id, and the client reads `data.totalCents` to show
+      // the amount and to build the payment link — so a retry displayed an
+      // empty total and reported a zero-value order to telemetry. The retry is
+      // the path that exists for the buyer whose connection dropped; it cannot
+      // be the path that shows them nothing.
+      select: { id: true, totalCents: true, deliveryFeeCents: true },
+    });
+    if (already) {
+      return NextResponse.json({
+        ok: true,
+        orderId: already.id,
+        totalCents: already.totalCents,
+        deliveryFeeCents: already.deliveryFeeCents,
+        replay: true,
+      });
+    }
+  }
+
   const ids = [...new Set(rawItems.map((i: { productId: unknown }) => String(i.productId)))];
   const products = await prisma.product.findMany({
-    where: { id: { in: ids as string[] }, vendorId: vendor.id },
+    // `isActive` matters here: the public catalogue filters on it, so a
+    // product the vendor has withdrawn disappears from the page — but a buyer
+    // holding the older page could still order it, because this read did not.
+    where: { id: { in: ids as string[] }, vendorId: vendor.id, isActive: true },
   });
   const byId = new Map(products.map((p) => [p.id, p]));
 
@@ -163,7 +213,12 @@ export async function POST(req: NextRequest) {
     const qty = Math.max(1, Math.min(999, parseInt(String(it.qty ?? it.quantity ?? 1), 10) || 1));
     if (p.stock < qty) {
       return NextResponse.json(
-        { error: `Only ${p.stock} of "${p.name}" left in stock.` },
+        {
+          error: tr(
+            `Il ne reste que ${p.stock} « ${p.name} » en stock.`,
+            `Only ${p.stock} of "${p.name}" left in stock.`,
+          ),
+        },
         { status: 409 },
       );
     }
@@ -209,14 +264,32 @@ export async function POST(req: NextRequest) {
         balanceDueAt,
         paidCents: 0,
         sessionId: typeof b.sessionId === "string" && b.sessionId.trim() ? b.sessionId.trim().slice(0, 128) : null,
+        idempotencyKey,
         items: { create: lineItems },
       },
     });
     for (const li of lineItems) {
-      const after = await tx.product.update({
-        where: { id: li.productId },
-        data: { stock: { decrement: li.quantity } },
-      });
+      // The DECREMENT is the stock check, not the read at the top of this
+      // handler.
+      //
+      // That read happens before the transaction is even entered, so two
+      // requests for the last unit both saw stock = 1, both passed the guard,
+      // and both ran an unconditional decrement: stock went 1 -> 0 -> -1 and
+      // two buyers each owned the same item. Moving the read inside the
+      // transaction would NOT have fixed it — a plain SELECT takes no write
+      // lock, so both would still read 1 before either wrote.
+      //
+      // Putting `stock: { gte: quantity }` in the WHERE makes the database
+      // decide: the row is matched and decremented, or it is not matched at
+      // all. The loser gets count = 0 and the whole transaction is rolled
+      // back, order included, so nothing half-exists.
+      const claim = await claimStock(tx, li.productId, li.quantity);
+      if (!claim.claimed) {
+        throw new OutOfStockError(li.productName);
+      }
+      // `updateMany` returns a count, not the row, so the post-value is read
+      // back — safe now, because this transaction holds the write lock on it.
+      const after = await tx.product.findUniqueOrThrow({ where: { id: li.productId } });
       // The row the atomic decrement returns is the post-value, read inside this
       // transaction. Landing on exactly zero after taking a positive number off
       // means this call crossed the boundary and no concurrent one could also
@@ -257,7 +330,66 @@ export async function POST(req: NextRequest) {
     }
 
     return created;
+  }).catch((e) => {
+    // Losing the race for the last unit is an ordinary outcome, not a server
+    // fault: the shelf emptied between the buyer opening the page and tapping
+    // Order. It gets the same 409 the pre-flight check returns, so the client
+    // already knows how to show it.
+    if (e instanceof OutOfStockError) {
+      return { outOfStock: e.productName } as const;
+    }
+    // Two retries of the same cart arriving together both pass the read above
+    // and both try to insert; the unique index lets exactly one through. The
+    // loser is not an error — the order it wanted exists.
+    if (idempotencyKey && typeof e === "object" && e !== null && "code" in e && e.code === "P2002") {
+      // Only OUR constraint. `target` names the index, and the two providers
+      // spell it differently — SQLite returns a string like
+      // "Order.idempotencyKey", Postgres an array of column names — so both
+      // shapes are checked. Without this, a unique violation on any other
+      // column would be answered as a replay of an order that was never
+      // written, and the real error would never reach the log.
+      const target = (e as { meta?: { target?: unknown } }).meta?.target;
+      const names = Array.isArray(target) ? target.join(",") : String(target ?? "");
+      if (names.includes("idempotencyKey")) {
+        return { duplicateKey: idempotencyKey } as const;
+      }
+    }
+    throw e;
   });
+
+  if ("duplicateKey" in order) {
+    const existing = await prisma.order.findUnique({
+      where: {
+        vendorId_idempotencyKey: { vendorId: vendor.id, idempotencyKey: order.duplicateKey },
+      },
+      select: { id: true, totalCents: true, deliveryFeeCents: true },
+    });
+    if (existing) {
+      return NextResponse.json({
+        ok: true,
+        orderId: existing.id,
+        totalCents: existing.totalCents,
+        deliveryFeeCents: existing.deliveryFeeCents,
+        replay: true,
+      });
+    }
+    return NextResponse.json(
+      { error: tr("Impossible de passer la commande.", "Could not place the order.") },
+      { status: 500 },
+    );
+  }
+
+  if ("outOfStock" in order) {
+    return NextResponse.json(
+      {
+        error: tr(
+          `« ${order.outOfStock} » vient d'être épuisé. Votre commande n'a pas été enregistrée.`,
+          `"${order.outOfStock}" has just sold out. Your order was not placed.`,
+        ),
+      },
+      { status: 409 },
+    );
+  }
 
   // Buyer email confirmation (if email provided)
   if (customerEmail && customerEmail.includes("@")) {

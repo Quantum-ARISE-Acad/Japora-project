@@ -447,10 +447,10 @@ export default function MarketplaceClient({
             <span className="hidden text-arctic-300 sm:inline">•</span>
             <div className="flex items-center gap-1.5">
               <SaasIcon name="shield-check" size={14} className="text-emerald-700" />
-              <span className="font-bold text-emerald-700">
+              <span className="font-bold text-brand-dark">
                 {tr("Paiement direct", "Inline Payment")}
               </span>
-              <span>{tr("T-Money, Flooz, Wave & Cash", "T-Money, Flooz, Wave & cash")}</span>
+              <span>{tr("T-Money, Flooz ou à la livraison", "T-Money, Flooz or on delivery")}</span>
             </div>
           </div>
         </div>
@@ -662,8 +662,8 @@ export default function MarketplaceClient({
                   "Pay via Mobile Money & receive"
                 ),
                 desc: tr(
-                  "Réglez par T-Money, Flooz, Celtiis, MoMo, carte ou à la livraison. La confirmation arrive tout de suite.",
-                  "Pay by T-Money, Flooz, Celtiis, MoMo, card or on delivery. Confirmation arrives at once."
+                  "Réglez par T-Money ou Flooz sans quitter la conversation, ou à la livraison. La confirmation arrive tout de suite.",
+                  "Pay by T-Money or Flooz without leaving the chat, or on delivery. Confirmation arrives at once."
                 ),
                 badge: tr("Paiement sécurisé", "Secure Payment"),
               },
@@ -714,6 +714,7 @@ export default function MarketplaceClient({
                 zone: tr("Togo (Marché pilote)", "Togo (Launch Market)"),
                 cities: REGIONS.filter((r) => r.country === "Togo"),
                 rails: "T-Money & Flooz",
+                live: true,
               },
               {
                 code: "XOF",
@@ -732,6 +733,7 @@ export default function MarketplaceClient({
                   ].includes(r.country)
                 ),
                 rails: "Flooz, Wave, Orange & MoMo",
+                live: false,
               },
               {
                 code: "GH/NG",
@@ -743,6 +745,7 @@ export default function MarketplaceClient({
                   ["Ghana", "Nigeria"].includes(r.country)
                 ),
                 rails: "Paystack, Flutterwave & MoMo",
+                live: false,
               },
               {
                 code: "EA/SA",
@@ -760,6 +763,7 @@ export default function MarketplaceClient({
                   ].includes(r.country)
                 ),
                 rails: "M-Pesa Daraja & Cards",
+                live: false,
               },
             ].map((hub) => (
               <div
@@ -772,19 +776,34 @@ export default function MarketplaceClient({
                       <SaasIcon name="globe" size={12} />
                       <span>{hub.code}</span>
                     </span>
+                    {!hub.live && (
+                      <span className="rounded-shape-sm border border-arctic-300/60 px-2 py-0.5 text-[10px] font-semibold text-arctic-600">
+                        {tr("Bientôt", "Coming soon")}
+                      </span>
+                    )}
                   </div>
                   <h3 className="font-display text-sm font-bold text-arctic-900">
                     {hub.zone}
                   </h3>
-                  <p className="mt-1 text-[11px] font-medium text-brand-dark">
-                    {tr("Rails :", "Rails:")} {hub.rails}
-                  </p>
+                  {hub.live ? (
+                    <p className="mt-1 text-[11px] font-medium text-brand-dark">
+                      {tr("Rails :", "Rails:")} {hub.rails}
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-[11px] font-medium text-arctic-600">
+                      {tr("Rails prévus :", "Planned rails:")} {hub.rails}
+                      {tr(
+                        " — aujourd'hui, paiement à la livraison.",
+                        " — today, cash on delivery."
+                      )}
+                    </p>
+                  )}
                   <div className="mt-3 flex flex-wrap gap-1.5">
                     {hub.cities.map((city) => (
                       <Link
                         key={city.slug}
                         href={`/marketplace/${city.slug}`}
-                        className="rounded-shape-sm border border-arctic-300/60 bg-white/80 px-2 py-1 text-[11px] font-medium text-arctic-800 hover:border-brand hover:text-brand-dark"
+                        className="rounded-shape-sm border border-arctic-300/60 bg-arctic-50/80 px-2 py-1 text-[11px] font-medium text-arctic-800 hover:border-brand hover:text-brand-dark"
                       >
                         {city.label}
                       </Link>

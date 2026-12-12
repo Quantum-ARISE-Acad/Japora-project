@@ -11,6 +11,7 @@
  * surface a friendly "Connect WhatsApp Business first" message.
  */
 import { prisma } from "./db";
+import { parsePriceToCents } from "./utils";
 import { logger } from "./logger";
 import { enqueue, kickDrain } from "./bus";
 import { becamePublished, productPublished } from "./catalog-events";
@@ -41,15 +42,26 @@ type ImportResult =
  * Parse Graph's "1000 NGN" / "12.50 USD" / "1500" price string into integer
  * cents. Graph is not consistent across regions so we fall back to 0 instead
  * of throwing — a product with no price is still useful to import.
+ *
+ * It had its own copy of the separator handling, with the same fault: it
+ * deleted commas, so a catalogue priced "1500,50 XOF" imported at a hundred
+ * times its value. The parsing now lives in one place, `parsePriceToCents`,
+ * which tells a decimal comma from a thousands comma by its grouping. All this
+ * needs to do is find the number inside Graph's string.
  */
 function parseGraphPriceToCents(raw: string | undefined): number {
   if (!raw) return 0;
-  const match = raw.match(/[\d.,]+/);
+  // The number may be grouped with spaces or non-breaking spaces, which is the
+  // usual French thousands marker — and Graph sends exactly that. Matching
+  // `[\d.,]+` stopped at the first space, so "1 500 XOF" read as "1" and
+  // imported at 100 centimes: a 1500-fold undercharge, which is the same class
+  // of fault as the overcharge below it and just as quiet.
+  //
+  // The currency code is stripped first so its letters cannot be mistaken for
+  // part of the number, then the separators are left to `parsePriceToCents`.
+  const match = raw.match(/[\d][\d.,\u00a0\u202f ]*/);
   if (!match) return 0;
-  const normalized = match[0].replace(/,/g, "");
-  const parsed = parseFloat(normalized);
-  if (!Number.isFinite(parsed)) return 0;
-  return Math.round(parsed * 100);
+  return parsePriceToCents(match[0]);
 }
 
 export async function importFromWhatsAppCatalog(
