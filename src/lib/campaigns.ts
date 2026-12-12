@@ -19,6 +19,7 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
+import { UNDELIVERED_STATUSES } from "@/lib/utils";
 import { prisma } from "./db";
 import { logger } from "./logger";
 import { isValidPhone, normalizePhone } from "./otp";
@@ -26,7 +27,7 @@ import {
   customerMarketingConsentGranted,
   customerReactivationEligibility,
 } from "./customers";
-import { sendWhatsApp } from "./whatsapp";
+import { sendToBuyer } from "./whatsapp";
 
 // Readable alphabet — no confusables (0/O, 1/I/L). A campaign code is short so
 // it survives being typed into a chat or shouted across a stall.
@@ -622,7 +623,7 @@ export async function getRecoveryApprovalPreview(
 export async function dispatchRecoveryCampaign(
   vendorId: string,
   campaignId: string,
-): Promise<{ status: "approval_required" | "blocked" | "sent" | "stubbed" | "failed"; sent: number; failed: number; reason?: string }> {
+): Promise<{ status: "approval_required" | "blocked" | "sent" | "stubbed" | "failed" | "skipped"; sent: number; failed: number; reason?: string }> {
   const campaign = await prisma.campaign.findFirst({
     where: { id: campaignId, vendorId, deletedAt: null },
   });
@@ -656,11 +657,16 @@ export async function dispatchRecoveryCampaign(
     return { status: "approval_required", sent: 0, failed: 0, reason: "dispatch_already_claimed" };
   }
 
+  // This limit exists to stop Japora pestering a buyer, so it must count
+  // messages that REACHED them. A row the gateway refused never left the
+  // building; counting it meant two refusals used up a buyer's whole weekly
+  // allowance and blocked the nudge that would finally have been delivered.
   const weeklyMessages = await prisma.whatsAppMessage.count({
     where: {
       vendorId,
       direction: "OUT",
       contact: preview.phone,
+      status: { notIn: [...UNDELIVERED_STATUSES] },
       createdAt: { gte: new Date(Date.now() - RECOVERY_WINDOW_MS) },
     },
   });
@@ -670,8 +676,30 @@ export async function dispatchRecoveryCampaign(
   }
 
   try {
-    const result = await sendWhatsApp({ vendorId, to: preview.phone, body: preview.renderedBody });
-    const status = result.status === "stubbed" ? "stubbed" : result.status === "failed" ? "failed" : "sent";
+    // A cart nudge is marketing, and it is sent the morning AFTER the cart was
+    // abandoned — so the 24-hour window has almost always shut. Free-form text
+    // here came back 131047 unseen. Marketing never goes free-form in a plain
+    // service window either; only an open Click-to-WhatsApp window or an
+    // approved marketing template will carry it.
+    const result = await sendToBuyer({
+      vendorId,
+      to: preview.phone,
+      category: "marketing",
+      purpose: "cart_reminder",
+      body: preview.renderedBody,
+    });
+    const status =
+      result.status === "stubbed"
+        ? "stubbed"
+        : result.status === "failed"
+          ? "failed"
+          : result.status === "skipped"
+            ? "skipped"
+            : "sent";
+    if (result.status === "skipped") {
+      await prisma.campaign.update({ where: { id: campaignId }, data: { status } });
+      return { status, sent: 0, failed: 0, reason: result.skippedReason ?? "window_closed" };
+    }
     await prisma.campaign.update({ where: { id: campaignId }, data: { status } });
     return { status, sent: result.status === "failed" ? 0 : 1, failed: result.status === "failed" ? 1 : 0 };
   } catch (error) {

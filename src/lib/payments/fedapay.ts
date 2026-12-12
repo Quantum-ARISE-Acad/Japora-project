@@ -14,7 +14,7 @@ import { prisma } from "../db";
 import { logger } from "../logger";
 import { providerMajorAmount, majorToCents, convertCurrency } from "../currency";
 import { formatMoney } from "../utils";
-import { sendWhatsApp } from "../whatsapp";
+import { sendToBuyer } from "../whatsapp";
 import { evaluateAndGrant } from "../trust";
 import { recordConfirmedOrder } from "../funnel";
 import { recordVendorActivity } from "../clerk-vendor-sync";
@@ -823,10 +823,12 @@ export async function settleFedaPayPaymentIntent(opts: {
           const amountText = formatMoney(intent.amountCents, intent.currency);
           const buyerPhone = customerPhone || order.customerPhone;
           if (buyerPhone && vendor) {
-            await sendWhatsApp({
+            await sendToBuyer({
               vendorId: vendor.id,
               to: buyerPhone,
               orderId: order.id,
+              category: "utility",
+              purpose: "payment_received_buyer",
               body:
                 `✅ *Paiement confirmé via FedaPay !*\n\n` +
                 `Boutique : *${vendor.shopName}*\n` +
@@ -838,10 +840,12 @@ export async function settleFedaPayPaymentIntent(opts: {
           }
 
           if (vendor?.whatsappNumber) {
-            await sendWhatsApp({
+            await sendToBuyer({
               vendorId: vendor.id,
               to: vendor.whatsappNumber,
               orderId: order.id,
+              category: "utility",
+              purpose: "payment_received_vendor",
               body:
                 `💰 *Nouveau paiement FedaPay reçu !*\n\n` +
                 `Commande : *#${order.id.slice(-6).toUpperCase()}*\n` +
@@ -874,9 +878,11 @@ export async function settleFedaPayPaymentIntent(opts: {
           const amountText = formatMoney(link.amountCents, link.currency);
           const buyerPhone = customerPhone || meta.customerPhone;
           if (buyerPhone && vendor) {
-            await sendWhatsApp({
+            await sendToBuyer({
               vendorId: vendor.id,
               to: buyerPhone,
+              category: "utility",
+              purpose: "payment_received_buyer",
               body:
                 `✅ *Paiement reçu via FedaPay*\n\n` +
                 `Objet : *${link.description || "Lien de paiement"}*\n` +

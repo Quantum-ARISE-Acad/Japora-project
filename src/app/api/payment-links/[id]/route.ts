@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCurrentVendor } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { formatMoney } from "@/lib/utils";
-import { sendWhatsApp } from "@/lib/whatsapp";
+import { sendToBuyer } from "@/lib/whatsapp";
 import { getServerTr } from "@/lib/public-locale";
 
 export async function GET(
@@ -82,9 +82,11 @@ export async function PATCH(
       const payUrl = `${appBaseUrl}/pay/link/${link.id}`;
       const amountText = formatMoney(link.amountCents, link.currency || vendor.currency);
 
-      const waRes = await sendWhatsApp({
+      // A payment link is a utility message: it is about money the buyer owes.
+      const waRes = await sendToBuyer({
         vendorId: vendor.id,
         to: customerPhone,
+        category: "utility",
         body:
           `👋 Bonjour${customerName ? ` *${customerName}*` : ""} !\n\n` +
           `*${vendor.shopName}* vous invite à régler votre commande via ce lien sécurisé Japora × FedaPay :\n` +
@@ -94,10 +96,13 @@ export async function PATCH(
       });
 
       return NextResponse.json({
-        ok: true,
+        ok: waRes.status !== "skipped" && waRes.status !== "failed",
         whatsappStatus: waRes.status,
         provider: waRes.provider,
-        error: waRes.error,
+        error:
+          waRes.status === "skipped"
+            ? "Hors de la fenêtre de 24 h, Meta ne délivre qu'un modèle approuvé : le lien n'est pas parti sur WhatsApp. Copiez-le et envoyez-le vous-même."
+            : waRes.error,
       });
     }
 

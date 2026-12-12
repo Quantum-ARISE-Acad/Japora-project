@@ -7,7 +7,7 @@
 import { prisma } from "./db";
 import { logger } from "./logger";
 import { digitsOnly } from "./utils";
-import { sendWhatsApp } from "./whatsapp";
+import { sendToBuyer } from "./whatsapp";
 import { sendEmail } from "./email";
 
 /** How long the assistant stays silent if nobody hands it back. */
@@ -151,7 +151,9 @@ async function notifyVendor(vendorId: string, contact: string, lastMessage: stri
   const vendorPhone = digitsOnly(vendor.whatsappNumber);
   if (vendorPhone && vendorPhone !== contact) {
     try {
-      await sendWhatsApp({ vendorId, to: vendorPhone, body: text });
+      // The shop's own number is a WhatsApp recipient like any other: out
+      // of window, Meta drops bare text. Visible as a skip beats invisible.
+      await sendToBuyer({ vendorId, to: vendorPhone, category: "service", body: text });
     } catch (e) {
       logger.warn("bot.handoff_whatsapp_notify_failed", { vendorId, error: String(e) });
     }

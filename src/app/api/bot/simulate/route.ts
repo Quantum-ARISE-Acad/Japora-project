@@ -38,14 +38,19 @@ export async function POST(req: NextRequest) {
   try {
     await recordTouchFromText(vendor.id, fromPhone, text).catch(() => null);
 
-    // Record real inbound message in MySQL
+    // The merchant typed this, so it is NOT a real inbound message — status
+    // "simulated" rather than "received". It matters: the service window is
+    // derived from real inbound messages, so a row indistinguishable from one
+    // would hand the shop a 24-hour free-form window with a buyer who never
+    // wrote. The migration's backfill reads only "received" rows for the same
+    // reason. Nothing else filters inbound rows by status.
     await prisma.whatsAppMessage.create({
       data: {
         vendorId: vendor.id,
         direction: "IN",
         contact: fromPhone,
         body: text,
-        status: "received",
+        status: "simulated",
       },
     });
 

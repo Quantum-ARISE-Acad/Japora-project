@@ -70,3 +70,16 @@ export function waMeLink(phone: string, text?: string): string {
 export function digitsOnly(phone: string): string {
   return (phone || "").replace(/[^0-9]/g, "");
 }
+
+/**
+ * Outbound WhatsApp statuses that mean the buyer never received the message.
+ *
+ * Used by every "have we already told them?" and "how many have we sent them?"
+ * query, so a message that did not arrive neither suppresses a retry nor
+ * spends a rate limit. It exists as one constant because the list has grown
+ * three times — `failed`, then `skipped` when the gateway began refusing
+ * undeliverable sends, then `abandoned` when the maintenance retry began
+ * marking what can never be delivered — and each time a caller that kept the
+ * old list silently started treating a lost message as a delivered one.
+ */
+export const UNDELIVERED_STATUSES = ["failed", "skipped", "abandoned"] as const;

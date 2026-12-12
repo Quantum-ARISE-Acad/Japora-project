@@ -11,6 +11,7 @@ import {
   recordVendorDiagnostic,
   resolveVendorCloudCredentials,
 } from "@/lib/whatsapp";
+import { recordInbound, resolveSendPlan, noteOutbound, numberKeyFor } from "@/lib/whatsapp-window";
 import {
   respondTo,
   respondToPhoto,
@@ -241,11 +242,79 @@ type MetaStatus = {
   recipient_id?: string;
   errors?: MetaStatusError[];
 };
+type MetaContact = {
+  wa_id?: string;
+  /** Business-Scoped User ID — in webhooks since April 2026. */
+  user_id?: string;
+  profile?: { name?: string };
+};
+/**
+ * A buyer pressing "Stop marketing messages" in WhatsApp.
+ *
+ * Meta's own control only blocks marketing TEMPLATES (error 131050). A
+ * free-form message inside an open window is delivered regardless, because a
+ * free-form send carries no category for Meta to check — so the only thing
+ * standing between a buyer who opted out and Japora's next promotional text
+ * is Japora. Meta's policy still binds the shop: "You must respect all
+ * requests by a person to block, discontinue, or otherwise opt out."
+ */
+type MetaUserPreference = {
+  wa_id?: string;
+  detail?: string;
+  category?: string;
+  /** "stop" or "resume". */
+  value?: string;
+  timestamp?: string;
+};
+/**
+ * A voice call, from the `calls` webhook field.
+ *
+ * It matters here because the 24-hour window is not only about messages:
+ * "When a WhatsApp user messages you or calls you, a 24-hour timer called a
+ * customer service window starts. If the user messages or calls you again
+ * before the timer expires, the timer resets to 24 hours."
+ *
+ * Meta's calling pricing page names the two cases exactly: when a user calls
+ * us "regardless of if you accept the call or not", and when a user accepts a
+ * call we placed. Without this, a buyer who rings the shop instead of typing
+ * leaves `BuyerWindow` reading closed while Meta considers it open — so we
+ * would pay for a template where free text was allowed, and the merchant
+ * would see "fenêtre fermée" moments after talking to the person.
+ *
+ * `timestamp` and `start_time` are UNIX seconds as STRINGS, not numbers, and
+ * `from` is absent for a user who has adopted a username — which is why the
+ * BSUID this webhook also stores is worth having.
+ */
+type MetaCall = {
+  id?: string;
+  to?: string;
+  from?: string;
+  from_user_id?: string;
+  /** "connect" | "terminate". */
+  event?: string;
+  /** "USER_INITIATED" | "BUSINESS_INITIATED". */
+  direction?: string;
+  timestamp?: string;
+  /** Terminate only, and present ONLY if the call was actually picked up. */
+  start_time?: string;
+  status?: string;
+};
 type MetaValue = {
   metadata?: { phone_number_id?: string };
+  contacts?: MetaContact[];
   messages?: MetaMessage[];
   statuses?: MetaStatus[];
+  user_preferences?: MetaUserPreference[];
+  calls?: MetaCall[];
 };
+
+/** UNIX seconds as a string, as every Meta webhook timestamp arrives. */
+function metaSecondsToDate(raw: string | undefined): Date | undefined {
+  if (!raw) return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return new Date(n * 1000);
+}
 
 function extractText(m: MetaMessage): string {
   if (m.interactive?.button_reply?.id) return m.interactive.button_reply.id;
@@ -292,6 +361,92 @@ export async function POST(req: NextRequest) {
       for (const change of entry.changes ?? []) {
         const value = change.value;
         const phoneNumberId = value?.metadata?.phone_number_id;
+
+        // A voice call opens or resets the 24-hour window exactly as a
+        // message does, so it is recorded on the same timer.
+        //
+        // Two cases, and only these two, per Meta's calling pricing page:
+        // the buyer rang us (whether or not anyone picked up), or the buyer
+        // ACCEPTED a call we placed. A call we placed that nobody answered
+        // opens nothing — hence the start_time test, which is present only
+        // when the call was actually picked up.
+        for (const call of value?.calls ?? []) {
+          const direction = (call.direction ?? "").toUpperCase();
+          const event = (call.event ?? "").toLowerCase();
+          const buyerRang = direction === "USER_INITIATED" && event === "connect";
+          const buyerAnswered =
+            direction === "BUSINESS_INITIATED" && event === "terminate" && !!call.start_time;
+          if (!buyerRang && !buyerAnswered) continue;
+
+          try {
+            // `from` is absent when the caller uses a username, so fall back
+            // to the BSUID — which we only have because the message path
+            // stores it on Customer.
+            let phone = digitsOnly(call.from ?? "");
+            if (!phone && call.from_user_id) {
+              const known = await prisma.customer.findFirst({
+                where: { bsuid: call.from_user_id },
+                select: { phone: true },
+              });
+              phone = digitsOnly(known?.phone ?? "");
+            }
+            if (!phone) {
+              logger.warn("whatsapp.call_without_caller", { event, direction });
+              continue;
+            }
+
+            const route = await routeInbound(phoneNumberId, phone, "");
+            if (route.kind !== "vendor") {
+              logger.warn("whatsapp.call_unrouted", { kind: route.kind });
+              continue;
+            }
+
+            await recordInbound({
+              vendorId: route.vendorId,
+              phone,
+              // The window runs from the call, not from when we processed it.
+              at: metaSecondsToDate(call.start_time ?? call.timestamp),
+              bsuid: call.from_user_id ?? null,
+            });
+            logger.info("whatsapp.call_opened_window", {
+              vendorId: route.vendorId,
+              event,
+              direction,
+            });
+          } catch (e) {
+            logger.warn("whatsapp.call_record_failed", { error: String(e) });
+          }
+        }
+
+        // Honour a marketing opt-out before anything else in this change.
+        //
+        // Revoked for EVERY shop that has this buyer as a customer, with no
+        // vendor filter. On Japora's shared number several shops sit behind
+        // one WhatsApp business number, and Meta's opt-out is per business
+        // number — so the buyer has opted out of all of them. Even on a
+        // dedicated line, over-suppressing honours what the person asked for
+        // and under-suppressing breaks the policy the shop is bound by, so
+        // the broad read is the safe one.
+        for (const pref of value?.user_preferences ?? []) {
+          const prefPhone = digitsOnly(pref.wa_id ?? "");
+          if (!prefPhone || !pref.value) continue;
+          const stopping = pref.value.toLowerCase() === "stop";
+          try {
+            // Reuses the field the broadcast and campaign recipient queries
+            // already filter on, so one write suppresses every path at once.
+            const r = await prisma.customer.updateMany({
+              where: { phone: prefPhone },
+              data: { marketingConsentRevokedAt: stopping ? new Date() : null },
+            });
+            logger.info("whatsapp.user_preference", {
+              value: pref.value,
+              category: pref.category,
+              customersUpdated: r.count,
+            });
+          } catch (e) {
+            logger.warn("whatsapp.user_preference_failed", { error: String(e) });
+          }
+        }
 
         for (const s of value?.statuses ?? []) {
           if (s.id && s.status) {
@@ -416,6 +571,37 @@ export async function POST(req: NextRequest) {
                 error: String(e),
               });
             }
+
+            // This inbound message opens the 24-hour service window, and when
+            // it carries a Click-to-WhatsApp referral it also grants the free
+            // entry point window that our next reply spends. Both were parsed
+            // and thrown away before; without them every later send guesses.
+            const contact = (value?.contacts ?? []).find(
+              (c) => digitsOnly(c.wa_id ?? "") === digitsOnly(from),
+            );
+            await recordInbound({
+              vendorId,
+              phone: from,
+              ctwaClid: m.referral?.ctwa_clid ?? null,
+              ctwaSourceId: m.referral?.source_id ?? null,
+              bsuid: contact?.user_id ?? null,
+            });
+
+            // Mirror the Business-Scoped User ID onto the customer record too.
+            // It is the only identifier that survives a buyer changing phone
+            // number, and Meta's own order webhook warns that a phone-only
+            // integration can miss orders — so the column is worth nothing
+            // unless something fills it.
+            if (contact?.user_id) {
+              await prisma.customer
+                .updateMany({
+                  where: { vendorId, phone: digitsOnly(from), bsuid: null },
+                  data: { bsuid: contact.user_id },
+                })
+                .catch((e) => {
+                  logger.warn("whatsapp.webhook.bsuid_persist_failed", { error: String(e) });
+                });
+            }
           }
 
           if (!vendorId) {
@@ -458,6 +644,20 @@ export async function POST(req: NextRequest) {
           // or Japora's shared number (server token + shared number). Never mix the two.
           const outboundPhoneNumberId = creds.phoneNumberId;
 
+          // A reply to an inbound message is a SERVICE message, and since
+          // 1 October 2026 those are billed past 1,000 per business number per
+          // month. Bot replies are by far the highest-volume send Japora makes,
+          // so the allowance figure is meaningless unless they are counted.
+          // Resolved before the reply and booked after, because the reply may
+          // go out as interactive buttons rather than plain text.
+          const replyNumberKey = numberKeyFor(vendorId, outboundPhoneNumberId);
+          const replyPlan = await resolveSendPlan({
+            vendorId,
+            phone: from,
+            category: "service",
+            numberKey: replyNumberKey,
+          });
+
           let responded = false;
           let intent = parseIntent(text).intent;
           try {
@@ -498,6 +698,14 @@ export async function POST(req: NextRequest) {
                   overridePhoneNumberId: outboundPhoneNumberId,
                 });
                 responded = sendRes.status === "sent";
+              }
+              if (responded) {
+                await noteOutbound({
+                  vendorId,
+                  phone: from,
+                  plan: replyPlan,
+                  numberKey: replyNumberKey,
+                });
               }
             }
           } catch (e) {

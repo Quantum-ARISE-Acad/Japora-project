@@ -6,6 +6,15 @@ import {
   explainWhatsAppOrAiError,
   type WhatsAppDiagnosticAlert,
 } from "./whatsapp-config";
+import {
+  resolveSendPlan,
+  noteOutbound,
+  numberKeyFor,
+  SERVICE_WINDOW_MS,
+  type MessageCategory,
+  type SendPlan,
+} from "./whatsapp-window";
+import { resolveTemplate, type TemplatePurpose } from "./whatsapp-templates";
 
 /**
  * Append a diagnostic alert or status timestamp to `Vendor.uiPrefs.whatsappAssistant`
@@ -688,19 +697,26 @@ export async function applyStatusUpdate(messageId: string, status: string): Prom
 }
 
 /* =====================================================================
- * Cost-aware customer updates — the "free in-window" optimization.
+ * The one gateway for every message Japora sends a buyer.
  *
- * WhatsApp charges per template message, but a reply sent INSIDE the customer's
- * open 24-hour service window (they messaged us within the last 24h) is FREE.
- * Most order-status updates happen minutes after the customer ordered, so the
- * window is usually open. `sendCustomerUpdate` checks that and sends a free
- * in-window message when it can, only falling back to a (paid) utility template
- * when the window has closed. See gtm/02-NOTIFICATIONS.md.
+ * It replaces a comment that claimed replies inside the 24-hour window were
+ * free. Since 1 October 2026 they are not: service messages are billed past
+ * 1,000 per business phone number per month, and with no payment method on
+ * file Meta stops delivering them — a shop goes silent mid-conversation.
+ *
+ * It also fixes a quieter fault. Callers used to send free-form text whatever
+ * the window said. Outside the window Meta does not deliver free-form text;
+ * it answers 131047. The two sends most likely to land there are the two that
+ * matter most — the paid-order receipt and the next-morning cart nudge — so
+ * the failure was both invisible and expensive.
+ *
+ * `sendToBuyer` resolves the window first and then picks exactly one path:
+ * free-form when the window allows it, an approved template when it does not,
+ * and an explicit, visible refusal when neither is possible. It never sends a
+ * message that cannot arrive.
  * ===================================================================== */
 
-const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
-
-/** Is the customer's 24h service window with this vendor currently open? */
+/** Is the buyer's 24h service window with this shop open? */
 export async function isWithinServiceWindow(
   vendorId: string,
   contact: string,
@@ -708,73 +724,272 @@ export async function isWithinServiceWindow(
 ): Promise<boolean> {
   const phone = digitsOnly(contact);
   if (!phone) return false;
-  const lastInbound = await prisma.whatsAppMessage.findFirst({
-    where: { vendorId, direction: "IN", contact: phone },
-    orderBy: { createdAt: "desc" },
-    select: { createdAt: true },
+  const win = await prisma.buyerWindow.findUnique({
+    where: { vendorId_phone: { vendorId, phone } },
+    select: { lastInboundAt: true },
   });
-  if (!lastInbound) return false;
-  return Date.now() - lastInbound.createdAt.getTime() < withinMs;
+  if (!win) return false;
+  return Date.now() - win.lastInboundAt.getTime() < withinMs;
+}
+
+export type SendToBuyerResult = {
+  status: string;
+  plan: SendPlan;
+  path: "free_form" | "template" | "skipped";
+  billable: boolean;
+  record?: Awaited<ReturnType<typeof sendWhatsApp>>["record"];
+  provider?: string;
+  providerId?: string;
+  error?: string;
+  skippedReason?: string;
+};
+
+/**
+ * Send a buyer a message the only way Meta will deliver it.
+ *
+ * `category` is what the message IS, not what we would like it to cost:
+ * `service` for replies and receipts, `utility` for order and payment events,
+ * `marketing` for anything promotional. Marketing never goes free-form inside
+ * a plain service window — it needs an approved template and the opt-in that
+ * comes with it.
+ *
+ * `purpose` names a registered template to fall back on when the window is
+ * shut. With no template registered the send is refused rather than attempted,
+ * and the shop is told why, because an attempt would be dropped by Meta.
+ */
+/**
+ * What Meta would let us send this buyer right now, without sending anything.
+ *
+ * Exported for callers that must decide BEFORE they act — the maintenance
+ * retry, which would otherwise re-send text Meta has already refused, and pay
+ * for the attempt. `sendToBuyer` uses the same function, so the two can never
+ * disagree about a buyer's window.
+ */
+export async function planForBuyer(opts: {
+  vendorId: string;
+  to: string;
+  category: MessageCategory;
+  overridePhoneNumberId?: string;
+}): Promise<SendPlan> {
+  const creds = await resolveVendorCloudCredentials(opts.vendorId);
+  return resolveSendPlan({
+    vendorId: opts.vendorId,
+    phone: opts.to,
+    category: opts.category,
+    numberKey: numberKeyFor(opts.vendorId, opts.overridePhoneNumberId || creds.phoneNumberId),
+  });
+}
+
+export async function sendToBuyer(msg: {
+  vendorId: string;
+  to: string;
+  category: MessageCategory;
+  body: string;
+  purpose?: TemplatePurpose;
+  templateName?: string;
+  languageCode?: string;
+  components?: unknown[];
+  orderId?: string | null;
+  broadcastId?: string | null;
+  /**
+   * Set by fan-out callers that report per recipient themselves. A refusal
+   * writes one diagnostic, and the diagnostics ring holds 15 — so a blast to
+   * 500 followers would evict every real error with 500 copies of the same
+   * warning, at a Vendor read and write each.
+   */
+  quietDiagnostic?: boolean;
+  overrideToken?: string;
+  overridePhoneNumberId?: string;
+}): Promise<SendToBuyerResult> {
+  const creds = await resolveVendorCloudCredentials(msg.vendorId);
+  const numberKey = numberKeyFor(
+    msg.vendorId,
+    msg.overridePhoneNumberId || creds.phoneNumberId,
+  );
+
+  const plan = await resolveSendPlan({
+    vendorId: msg.vendorId,
+    phone: msg.to,
+    category: msg.category,
+    numberKey,
+  });
+
+  const template = msg.templateName
+    ? { name: msg.templateName, languageCode: msg.languageCode || "fr" }
+    : msg.purpose
+      ? resolveTemplate(msg.purpose)
+      : null;
+
+  if (plan.freeForm) {
+    const r = await sendWhatsApp({
+      vendorId: msg.vendorId,
+      to: msg.to,
+      body: msg.body,
+      orderId: msg.orderId,
+      broadcastId: msg.broadcastId,
+      overrideToken: msg.overrideToken,
+      overridePhoneNumberId: msg.overridePhoneNumberId,
+    });
+    // Only a send Meta actually accepted draws down the allowance. "stubbed"
+    // means the stub provider logged it and no message left Japora, so booking
+    // it inflated the counter with messages that were never billed — and the
+    // webhook's own booking already used `=== "sent"`, so the two paths
+    // disagreed about what the number meant.
+    if (r.status === "sent") {
+      await noteOutbound({ vendorId: msg.vendorId, phone: msg.to, plan, numberKey });
+    }
+    logger.info("whatsapp.send_to_buyer", {
+      vendorId: msg.vendorId,
+      path: "free_form",
+      state: plan.state,
+      category: msg.category,
+      billable: plan.billable,
+    });
+
+    // 131047 means Meta considers the 24-hour window shut, whatever our own
+    // row says — and it says so about nothing else (an unreachable number is
+    // 131026). Our row can be behind: the window also resets on a voice call,
+    // which this webhook does not subscribe to, and Meta documents occasional
+    // refusals inside a window it still shows as valid.
+    //
+    // So Meta is the authority here. Retrying the same text would fail
+    // forever; a template is the one thing that can still arrive.
+    const windowShut = !!r.error && r.error.includes("131047");
+    if (r.status === "failed" && windowShut && template) {
+      logger.warn("whatsapp.window.meta_says_closed", {
+        vendorId: msg.vendorId,
+        state: plan.state,
+        template: template.name,
+      });
+      const t = await sendWhatsAppTemplate({
+        vendorId: msg.vendorId,
+        to: msg.to,
+        templateName: template.name,
+        languageCode: template.languageCode,
+        components: msg.components,
+        orderId: msg.orderId,
+        overrideToken: msg.overrideToken,
+        overridePhoneNumberId: msg.overridePhoneNumberId,
+      });
+      return { ...t, plan, path: "template", billable: true };
+    }
+
+    return { ...r, plan, path: "free_form", billable: plan.billable };
+  }
+
+  if (template) {
+    const r = await sendWhatsAppTemplate({
+      vendorId: msg.vendorId,
+      to: msg.to,
+      templateName: template.name,
+      languageCode: template.languageCode,
+      components: msg.components,
+      orderId: msg.orderId,
+      overrideToken: msg.overrideToken,
+      overridePhoneNumberId: msg.overridePhoneNumberId,
+    });
+    if (r.status === "sent") {
+      await noteOutbound({ vendorId: msg.vendorId, phone: msg.to, plan, numberKey });
+    }
+    logger.info("whatsapp.send_to_buyer", {
+      vendorId: msg.vendorId,
+      path: "template",
+      state: plan.state,
+      category: msg.category,
+      template: template.name,
+      billable: true,
+    });
+    return { ...r, plan, path: "template", billable: true };
+  }
+
+  // Nothing can be delivered. Record the attempt so it is visible in the
+  // shop's message history rather than lost, and tell the merchant what is
+  // missing — an approved template — instead of failing silently at Meta.
+  //
+  // A refusal is not final: callers are expected to try again once a template
+  // is registered. So for a message tied to an order, the refusal UPDATES the
+  // existing skip row rather than adding one. Without that, a webhook that
+  // redelivers twenty times leaves twenty identical rows in the shop's history.
+  const body = `${msg.body}\n[NON ENVOYÉ : ${plan.reason}]`;
+  const prior = msg.orderId
+    ? await prisma.whatsAppMessage.findFirst({
+        where: {
+          vendorId: msg.vendorId,
+          orderId: msg.orderId,
+          direction: "OUT",
+          status: "skipped",
+          contact: msg.to,
+        },
+        select: { id: true },
+      })
+    : null;
+  const record = prior
+    ? await prisma.whatsAppMessage.update({ where: { id: prior.id }, data: { body } })
+    : await prisma.whatsAppMessage.create({
+        data: {
+          vendorId: msg.vendorId,
+          direction: "OUT",
+          contact: msg.to,
+          body,
+          status: "skipped",
+          orderId: msg.orderId ?? null,
+          broadcastId: msg.broadcastId ?? null,
+        },
+      });
+
+  if (!msg.quietDiagnostic) {
+    await recordVendorDiagnostic(msg.vendorId, {
+      stage: "whatsapp_send",
+      severity: "warning",
+      title: "Message non envoyé : fenêtre fermée, aucun modèle approuvé",
+      message:
+        `Le client ${msg.to} n'a pas écrit depuis plus de 24 h. Hors de cette fenêtre, ` +
+        `Meta ne délivre qu'un modèle approuvé. Enregistrez un modèle ${msg.category} ` +
+        `pour que ce message parte.`,
+      titleEn: "Message not sent: window closed, no approved template",
+      messageEn:
+        `${msg.to} has not written in over 24 hours. Outside that window Meta only ` +
+        `delivers an approved template. Register a ${msg.category} template so this ` +
+        `message can be sent.`,
+      contact: msg.to,
+    });
+  }
+
+  logger.warn("whatsapp.send_to_buyer", {
+    vendorId: msg.vendorId,
+    path: "skipped",
+    state: plan.state,
+    category: msg.category,
+    reason: plan.reason,
+  });
+
+  return {
+    status: "skipped",
+    plan,
+    path: "skipped",
+    billable: false,
+    record,
+    skippedReason: plan.reason,
+  };
 }
 
 /**
- * Send a customer update the cheapest correct way:
- *  - window open  → free in-window text (sendWhatsApp)
- *  - window closed + template provided → paid utility template
- *  - window closed + no template → best-effort text (logged as out-of-window)
- *
- * Returns the send result plus `inWindow` (was it free?) and `billable`.
+ * Backwards-compatible wrapper. Existing callers pass a body and an optional
+ * template name and mean "a service update"; `sendToBuyer` is the full gateway.
  */
 export async function sendCustomerUpdate(msg: {
   vendorId: string;
   to: string;
   body: string;
   orderId?: string | null;
+  category?: MessageCategory;
+  purpose?: TemplatePurpose;
   templateName?: string;
   languageCode?: string;
   components?: unknown[];
   overrideToken?: string;
   overridePhoneNumberId?: string;
 }) {
-  const inWindow = await isWithinServiceWindow(msg.vendorId, msg.to);
-
-  if (inWindow) {
-    const r = await sendWhatsApp({
-      vendorId: msg.vendorId,
-      to: msg.to,
-      body: msg.body,
-      orderId: msg.orderId,
-      overrideToken: msg.overrideToken,
-      overridePhoneNumberId: msg.overridePhoneNumberId,
-    });
-    logger.info("whatsapp.customer_update", { vendorId: msg.vendorId, path: "in_window_free", billable: false });
-    return { ...r, inWindow: true, billable: false };
-  }
-
-  if (msg.templateName) {
-    const r = await sendWhatsAppTemplate({
-      vendorId: msg.vendorId,
-      to: msg.to,
-      templateName: msg.templateName,
-      languageCode: msg.languageCode || "en",
-      components: msg.components,
-      orderId: msg.orderId,
-      overrideToken: msg.overrideToken,
-      overridePhoneNumberId: msg.overridePhoneNumberId,
-    });
-    logger.info("whatsapp.customer_update", { vendorId: msg.vendorId, path: "template_paid", billable: true });
-    return { ...r, inWindow: false, billable: true };
-  }
-
-  // No template registered yet — send text best-effort, flagged for visibility.
-  const r = await sendWhatsApp({
-    vendorId: msg.vendorId,
-    to: msg.to,
-    body: msg.body,
-    orderId: msg.orderId,
-    overrideToken: msg.overrideToken,
-    overridePhoneNumberId: msg.overridePhoneNumberId,
-  });
-  logger.warn("whatsapp.customer_update", { vendorId: msg.vendorId, path: "out_of_window_no_template", billable: true });
-  return { ...r, inWindow: false, billable: true };
+  const r = await sendToBuyer({ ...msg, category: msg.category ?? "service" });
+  return { ...r, inWindow: r.plan.freeForm };
 }

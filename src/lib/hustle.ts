@@ -10,7 +10,7 @@
 
 import { prisma } from "./db";
 import { logger } from "./logger";
-import { sendWhatsApp } from "./whatsapp";
+import { sendToBuyer } from "./whatsapp";
 import { sendEmail } from "./email";
 import { formatMoney } from "./utils";
 
@@ -144,9 +144,10 @@ export async function sendDailySummary(vendor: {
   // WhatsApp (only if vendor has a number on file).
   if (vendor.whatsappNumber) {
     try {
-      await sendWhatsApp({
+      await sendToBuyer({
         vendorId: vendor.id,
         to: vendor.whatsappNumber,
+        category: "utility",
         body: summary.text,
       });
     } catch (e) {
