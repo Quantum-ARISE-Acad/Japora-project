@@ -6,7 +6,7 @@ import { evaluateAndGrant } from "@/lib/trust";
 import { enqueue, kickDrain } from "@/lib/bus";
 import { crossedToZero, stockDepleted } from "@/lib/catalog-events";
 import { recordConfirmedOrder } from "@/lib/funnel";
-import { sendWhatsApp, sendWhatsAppInteractive, sendWhatsAppTemplate } from "@/lib/whatsapp";
+import { sendToBuyer, sendWhatsAppInteractive } from "@/lib/whatsapp";
 import { parseWhatsAppAssistantConfig } from "@/lib/whatsapp-config";
 import { parseDealNote } from "@/lib/bot";
 import { createForUnpaidOrder } from "@/lib/receivables";
@@ -228,29 +228,30 @@ export async function PATCH(req: NextRequest, { params }: Params) {
             ],
       });
       if (ir.status === "failed") {
-        const textResult = await sendWhatsApp({
+        // This used to send bare text, then — only on a CONFIRMED order —
+        // fall back to `jaspers_market_order_confirmation_v1` in en_US, which
+        // is Meta's sample-business template and almost certainly not
+        // registered for this shop, announced in English to a French-speaking
+        // buyer. The gateway resolves the window once and picks the shop's own
+        // registered template when there is one.
+        await sendToBuyer({
           vendorId: vendor.id,
           to: targetPhone,
           body: msgBody,
           orderId: id,
+          category: "utility",
+          purpose: "order_confirmation",
+          components: [
+            {
+              type: "body",
+              parameters: [
+                { type: "text", text: order.customerName || "Client" },
+                { type: "text", text: id.slice(-6).toUpperCase() },
+                { type: "text", text: new Date().toLocaleDateString("fr-FR") },
+              ],
+            },
+          ],
         });
-        // If outside the 24h Meta session window (error 131047), fall back to Meta's approved template
-        if (textResult.status === "failed" && newStatus === "CONFIRMED") {
-          const refShort = id.slice(-6).toUpperCase();
-          const dateLabel = new Date().toLocaleDateString("en-US", {
-            month: "short",
-            day: "numeric",
-            year: "numeric",
-          });
-          await sendWhatsAppTemplate({
-            vendorId: vendor.id,
-            to: targetPhone,
-            templateName: "jaspers_market_order_confirmation_v1",
-            languageCode: "en_US",
-            parameters: [order.customerName || "Client", refShort, dateLabel],
-            orderId: id,
-          });
-        }
       }
     } catch (e) {
       logger.warn("order.whatsapp_auto_notify_failed", { orderId: id, error: String(e) });

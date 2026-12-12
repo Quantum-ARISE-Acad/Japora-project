@@ -33,10 +33,39 @@ const {
 const { normalizePhone } = require("../src/lib/otp") as typeof import("../src/lib/otp");
 const { getProvider, isLiveMode, sendWhatsAppInteractive, sendWhatsAppTemplate } = require("../src/lib/whatsapp") as typeof import("../src/lib/whatsapp");
 const { dispatchBroadcast, queueBroadcast, processBroadcastQueue } = require("../src/lib/broadcast") as typeof import("../src/lib/broadcast");
+const { recordInbound, FREE_ENTRY_WINDOW_MS } = require("../src/lib/whatsapp-window") as typeof import("../src/lib/whatsapp-window");
 
 after(async () => {
   await prisma.$disconnect();
 });
+
+/**
+ * Put every one of this shop's customers in a state where a marketing message
+ * can actually be delivered.
+ *
+ * Since the window gateway landed, a marketing dispatch to a buyer with no
+ * open WhatsApp window is refused before it reaches the network — correctly,
+ * because Meta would not deliver it either. These suites exist to test
+ * approval binding, consent and dedup logic, not window mechanics (that is
+ * tests/whatsapp-window.test.ts), so they put each buyer in the state a real
+ * one is in when a nudge is worth sending: arrived from a Click-to-WhatsApp
+ * ad, inside the 7-day free entry window.
+ */
+async function reachable(vendorId: string) {
+  const customers = await prisma.customer.findMany({
+    where: { vendorId },
+    select: { phone: true },
+  });
+  for (const c of customers) {
+    if (!c.phone) continue;
+    await recordInbound({ vendorId, phone: c.phone, ctwaClid: `clid-${c.phone}` });
+  }
+  await prisma.buyerWindow.updateMany({
+    where: { vendorId },
+    data: { freeEntryExpiresAt: new Date(Date.now() + FREE_ENTRY_WINDOW_MS) },
+  });
+}
+
 
 describe("test-mode provider isolation", () => {
   test("WhatsApp credentials cannot select a live provider in test mode", async () => {
@@ -164,6 +193,7 @@ describe("campaign safety: approval binding & payload invalidation", () => {
       body: preview.renderedBody,
     });
 
+    await reachable(vendor.id);
     const result = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(result.status, "stubbed");
     const message = await prisma.whatsAppMessage.findFirst({
@@ -207,6 +237,7 @@ describe("campaign safety: approval binding & payload invalidation", () => {
       recipientPhone: customer.phone,
       body: preview.renderedBody,
     });
+    await reachable(vendor.id);
     const result = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(result.status, "stubbed");
     const message = await prisma.whatsAppMessage.findFirst({
@@ -275,6 +306,7 @@ describe("campaign safety: approval binding & payload invalidation", () => {
     assert.equal(previewAfterPhoneChange.approvalRequired, true);
 
     // Dispatch must be blocked due to approval_mismatch
+    await reachable(vendor.id);
     const result = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(result.status, "blocked");
     assert.equal(result.sent, 0);
@@ -335,6 +367,7 @@ describe("campaign safety: approval binding & payload invalidation", () => {
     assert.equal(previewAfterChange.approvalRequired, true);
 
     // Dispatch must be blocked because the rendered body no longer matches approvedBody
+    await reachable(vendor.id);
     const result = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(result.status, "blocked");
     assert.equal(result.sent, 0);
@@ -376,6 +409,7 @@ describe("campaign safety: marketing consent enforcement", () => {
       body: "Hi No Consent Buyer, your item is waiting.",
     });
 
+    await reachable(vendor.id);
     const result = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(result.status, "blocked");
     assert.equal(result.sent, 0);
@@ -422,6 +456,7 @@ describe("campaign safety: marketing consent enforcement", () => {
       marketingConsent: false,
     });
 
+    await reachable(vendor.id);
     const result = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(result.status, "blocked");
     assert.equal(result.sent, 0);
@@ -459,6 +494,7 @@ describe("campaign safety: customer identity enforcement", () => {
     });
 
     // Dispatch must block because no recipient can be resolved from the cart
+    await reachable(vendor.id);
     const result = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(result.status, "blocked");
     assert.equal(result.sent, 0);
@@ -502,6 +538,7 @@ describe("campaign safety: customer identity enforcement", () => {
       body: "Text",
     });
 
+    await reachable(vendor.id);
     const result = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(result.status, "blocked");
     assert.equal(result.sent, 0);
@@ -568,6 +605,7 @@ describe("campaign safety: weekly rate limit & duplicate dispatch guards", () =>
     });
 
     // Dispatch must be blocked because weekly cap (2) is reached
+    await reachable(vendor.id);
     const result = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(result.status, "blocked");
     assert.equal(result.sent, 0);
@@ -616,6 +654,7 @@ describe("campaign safety: weekly rate limit & duplicate dispatch guards", () =>
     });
 
     // First dispatch succeeds
+    await reachable(vendor.id);
     const firstDispatch = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(isLiveMode(), false);
     assert.equal(firstDispatch.status, "stubbed");
@@ -628,6 +667,7 @@ describe("campaign safety: weekly rate limit & duplicate dispatch guards", () =>
     assert.equal(persistedMessage?.status, "stubbed");
 
     // Immediately attempt a second duplicate dispatch
+    await reachable(vendor.id);
     const secondDispatch = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(secondDispatch.status, "approval_required");
     assert.equal(secondDispatch.sent, 0);
@@ -640,6 +680,54 @@ describe("campaign safety: weekly rate limit & duplicate dispatch guards", () =>
     assert.equal(messageCount, 1);
   });
 
+  test("a cart nudge to a buyer who never wrote is refused, not counted as sent", async () => {
+    // Deliberately no reachable() call: this is the leak the window gateway
+    // was built for. The nudge goes out the morning after the cart was
+    // abandoned, by which time the 24-hour window has shut, and Meta answers
+    // 131047 to free-form text. The dispatch must say so rather than report
+    // a send that never happened.
+    const vendor = await createTestVendor("cold_cart_nudge");
+    const product = await createTestProduct(vendor.id, "Pagne Wax");
+    const customer = await prisma.customer.create({
+      data: {
+        vendorId: vendor.id,
+        name: "Cold Buyer",
+        phone: "+22890888888",
+        marketingConsent: true,
+      },
+    });
+    const sessionId = "cold-cart-nudge-session";
+    await createStaleCart(vendor.id, {
+      sessionId,
+      productId: product.id,
+      customerId: customer.id,
+      customerPhone: customer.phone,
+      shopSlug: vendor.shopSlug,
+    });
+    const draft = await createRecoveryCampaign(vendor.id, { sessionId, productId: product.id });
+    const preview = await getRecoveryApprovalPreview(vendor.id, draft.id);
+    assert.ok(preview);
+    await approveRecoveryCampaign(vendor.id, draft.id, {
+      sessionId,
+      recipientPhone: customer.phone,
+      body: preview.renderedBody,
+    });
+
+    const result = await dispatchRecoveryCampaign(vendor.id, draft.id);
+    assert.equal(result.status, "skipped");
+    assert.equal(result.sent, 0, "nothing was delivered, so nothing is counted");
+    assert.equal(result.reason, "never_messaged");
+
+    const persisted = await getCampaign(vendor.id, draft.id);
+    assert.equal(persisted?.status, "skipped", "the merchant sees a refusal, not a success");
+
+    const message = await prisma.whatsAppMessage.findFirst({
+      where: { vendorId: vendor.id, contact: normalizePhone(customer.phone), direction: "OUT" },
+    });
+    assert.equal(message?.status, "skipped");
+    assert.match(message!.body, /NON ENVOYÉ/, "and the body says why it did not go");
+  });
+
   test("a successful broadcast stub is persisted as stubbed, not sent", async () => {
     const vendor = await createTestVendor("broadcast_stub");
     const customer = await prisma.customer.create({
@@ -650,6 +738,7 @@ describe("campaign safety: weekly rate limit & duplicate dispatch guards", () =>
     });
 
     assert.equal(isLiveMode(), false);
+    await reachable(vendor.id);
     await dispatchBroadcast(broadcast.id);
 
     const persisted = await prisma.broadcast.findUnique({ where: { id: broadcast.id } });
@@ -762,6 +851,7 @@ describe("campaign safety: approval state isolation & vendor isolation", () => {
     assert.equal(bApprove, null);
 
     // Vendor B cannot dispatch Vendor A's campaign
+    await reachable(vendorB.id);
     const bDispatch = await dispatchRecoveryCampaign(vendorB.id, campaignA.id);
     assert.equal(bDispatch.status, "blocked");
     assert.equal(bDispatch.reason, "campaign_not_found");
@@ -790,6 +880,7 @@ describe("durable broadcast queue after integration", () => {
     assert.deepEqual(await queueBroadcast(vendor.id, broadcast.id), { ok: false, reason: "already_started" });
     assert.equal(await prisma.broadcastRecipient.count({ where: { broadcastId: broadcast.id } }), 2);
     await prisma.customer.update({ where: { id: second.id }, data: { marketingConsent: false } });
+    await reachable(vendor.id);
     await processBroadcastQueue();
     const saved = await prisma.broadcast.findUniqueOrThrow({ where: { id: broadcast.id } });
     assert.equal(saved.status, "partial");
@@ -799,6 +890,7 @@ describe("durable broadcast queue after integration", () => {
     assert.equal(messages.length, 1);
     assert.equal(messages[0].contact, normalizePhone(first.phone));
     assert.equal(messages[0].status, "stubbed");
+    await reachable(vendor.id);
     assert.equal((await processBroadcastQueue()).processed, 0);
     assert.equal(await prisma.whatsAppMessage.count({ where: { broadcastId: broadcast.id } }), 1);
   });
@@ -816,6 +908,7 @@ describe("durable broadcast queue after integration", () => {
     const customer = await prisma.customer.create({ data: { vendorId: vendor.id, name: "Interrupted", phone: "+22893333333", marketingConsent: true } });
     const broadcast = await prisma.broadcast.create({ data: { vendorId: vendor.id, segment: "all", body: "Bonjour", status: "sending", targetCount: 1 } });
     await prisma.broadcastRecipient.create({ data: { broadcastId: broadcast.id, vendorId: vendor.id, customerId: customer.id, name: customer.name, phone: customer.phone, status: "sending", startedAt: new Date(Date.now() - 20 * 60_000), attempts: 1 } });
+    await reachable(vendor.id);
     const report = await processBroadcastQueue();
     assert.equal(report.processed, 0);
     assert.equal(report.uncertain, 1);

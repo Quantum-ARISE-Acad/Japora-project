@@ -11,6 +11,7 @@ import {
   recordVendorDiagnostic,
   resolveVendorCloudCredentials,
 } from "@/lib/whatsapp";
+import { recordInbound, resolveSendPlan, noteOutbound, numberKeyFor } from "@/lib/whatsapp-window";
 import {
   respondTo,
   respondToPhoto,
@@ -241,8 +242,15 @@ type MetaStatus = {
   recipient_id?: string;
   errors?: MetaStatusError[];
 };
+type MetaContact = {
+  wa_id?: string;
+  /** Business-Scoped User ID — in webhooks since April 2026. */
+  user_id?: string;
+  profile?: { name?: string };
+};
 type MetaValue = {
   metadata?: { phone_number_id?: string };
+  contacts?: MetaContact[];
   messages?: MetaMessage[];
   statuses?: MetaStatus[];
 };
@@ -416,6 +424,21 @@ export async function POST(req: NextRequest) {
                 error: String(e),
               });
             }
+
+            // This inbound message opens the 24-hour service window, and when
+            // it carries a Click-to-WhatsApp referral it also grants the free
+            // entry point window that our next reply spends. Both were parsed
+            // and thrown away before; without them every later send guesses.
+            const contact = (value?.contacts ?? []).find(
+              (c) => digitsOnly(c.wa_id ?? "") === digitsOnly(from),
+            );
+            await recordInbound({
+              vendorId,
+              phone: from,
+              ctwaClid: m.referral?.ctwa_clid ?? null,
+              ctwaSourceId: m.referral?.source_id ?? null,
+              bsuid: contact?.user_id ?? null,
+            });
           }
 
           if (!vendorId) {
@@ -458,6 +481,20 @@ export async function POST(req: NextRequest) {
           // or Japora's shared number (server token + shared number). Never mix the two.
           const outboundPhoneNumberId = creds.phoneNumberId;
 
+          // A reply to an inbound message is a SERVICE message, and since
+          // 1 October 2026 those are billed past 1,000 per business number per
+          // month. Bot replies are by far the highest-volume send Japora makes,
+          // so the allowance figure is meaningless unless they are counted.
+          // Resolved before the reply and booked after, because the reply may
+          // go out as interactive buttons rather than plain text.
+          const replyNumberKey = numberKeyFor(vendorId, outboundPhoneNumberId);
+          const replyPlan = await resolveSendPlan({
+            vendorId,
+            phone: from,
+            category: "service",
+            numberKey: replyNumberKey,
+          });
+
           let responded = false;
           let intent = parseIntent(text).intent;
           try {
@@ -498,6 +535,14 @@ export async function POST(req: NextRequest) {
                   overridePhoneNumberId: outboundPhoneNumberId,
                 });
                 responded = sendRes.status === "sent";
+              }
+              if (responded) {
+                await noteOutbound({
+                  vendorId,
+                  phone: from,
+                  plan: replyPlan,
+                  numberKey: replyNumberKey,
+                });
               }
             }
           } catch (e) {

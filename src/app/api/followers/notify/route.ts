@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getCurrentVendor } from "@/lib/auth";
-import { sendWhatsApp } from "@/lib/whatsapp";
+import { sendToBuyer } from "@/lib/whatsapp";
 import { checkBroadcastQuota } from "@/lib/broadcast";
 import { rateLimit, tooManyRequests } from "@/lib/ratelimit";
 import { logger } from "@/lib/logger";
@@ -55,8 +55,15 @@ export async function POST(req: NextRequest) {
   let sent = 0;
   for (const f of followers) {
     try {
-      await sendWhatsApp({ vendorId: vendor.id, to: f.phone, body: message });
-      sent++;
+      // Telling followers about a new product is marketing: it needs an
+      // open window or an approved template, never bare text.
+      const r = await sendToBuyer({
+        vendorId: vendor.id,
+        to: f.phone,
+        category: "marketing",
+        body: message,
+      });
+      if (r.status !== "skipped" && r.status !== "failed") sent++;
     } catch (e) {
       logger.warn("followers.notify.send_failed", { vendorId: vendor.id, error: String(e) });
     }

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCurrentVendor } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { formatMoney } from "@/lib/utils";
-import { sendWhatsApp } from "@/lib/whatsapp";
+import { sendToBuyer } from "@/lib/whatsapp";
 import { getServerTr } from "@/lib/public-locale";
 
 export async function GET(
@@ -82,9 +82,11 @@ export async function PATCH(
       const payUrl = `${appBaseUrl}/pay/link/${link.id}`;
       const amountText = formatMoney(link.amountCents, link.currency || vendor.currency);
 
-      const waRes = await sendWhatsApp({
+      // A payment link is a utility message: it is about money the buyer owes.
+      const waRes = await sendToBuyer({
         vendorId: vendor.id,
         to: customerPhone,
+        category: "utility",
         body:
           `👋 Bonjour${customerName ? ` *${customerName}*` : ""} !\n\n` +
           `*${vendor.shopName}* vous invite à régler votre commande via ce lien sécurisé Japora × FedaPay :\n` +

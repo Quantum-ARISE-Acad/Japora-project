@@ -48,6 +48,17 @@ async function retryFailedSends(): Promise<{ retried: number; failedAgain: numbe
   let failedAgain = 0;
   for (const m of failed) {
     try {
+      // Deliberately NOT routed through sendToBuyer, unlike every other
+      // outbound send. This loop retries rows that are still status "failed",
+      // and a refusal from the gateway writes a NEW row rather than changing
+      // this one — so routing it as-is would add a skipped row on every run
+      // while the original stayed selected, forever.
+      //
+      // The real fix is for this loop to mark a row abandoned once the gateway
+      // says it can never be delivered, which changes the retry's own
+      // semantics and belongs in its own change. Until then the behaviour is
+      // unchanged: a message that failed with 131047 is retried as free-form
+      // text and fails again, bounded by RETRY_LOOKBACK_MS and RETRY_BATCH.
       const r = await sendWhatsApp({
         vendorId: m.vendorId,
         to: m.contact,

@@ -2,6 +2,7 @@ import { describe, test, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { prisma } from "../src/lib/db";
+import { recordInbound, FREE_ENTRY_WINDOW_MS } from "../src/lib/whatsapp-window";
 import { createCampaign, recordTouchFromText, attributeOrder, getCampaign } from "../src/lib/campaigns";
 import {
   createCooperative,
@@ -47,6 +48,33 @@ import {
 
 const created: string[] = []; // vendor ids to delete
 const coopIds: string[] = [];
+
+/**
+ * Put every one of this shop's customers in a state where a marketing message
+ * can actually be delivered.
+ *
+ * Since the window gateway landed, a marketing dispatch to a buyer with no
+ * open WhatsApp window is refused before it reaches the network — correctly,
+ * because Meta would not deliver it either. These suites exist to test
+ * approval binding, consent and dedup logic, not window mechanics (that is
+ * tests/whatsapp-window.test.ts), so they put each buyer in the state a real
+ * one is in when a nudge is worth sending: arrived from a Click-to-WhatsApp
+ * ad, inside the 7-day free entry window.
+ */
+async function reachable(vendorId: string) {
+  const customers = await prisma.customer.findMany({
+    where: { vendorId },
+    select: { phone: true },
+  });
+  for (const c of customers) {
+    if (!c.phone) continue;
+    await recordInbound({ vendorId, phone: c.phone, ctwaClid: `clid-${c.phone}` });
+  }
+  await prisma.buyerWindow.updateMany({
+    where: { vendorId },
+    data: { freeEntryExpiresAt: new Date(Date.now() + FREE_ENTRY_WINDOW_MS) },
+  });
+}
 
 async function makeVendor(opts: Partial<{ phoneVerifiedAt: Date }> = {}) {
   const id = randomUUID().slice(0, 8);
@@ -206,6 +234,7 @@ describe("campaigns: abandoned-cart recovery", () => {
     });
     assert.equal(duplicate.id, draft.id);
 
+    await reachable(vendor.id);
     const draftDispatch = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(draftDispatch.status, "approval_required");
 
@@ -213,6 +242,7 @@ describe("campaigns: abandoned-cart recovery", () => {
     assert.ok(approved, "draft approval should return the vendor-scoped campaign");
     assert.equal(approved.status, "approved");
 
+    await reachable(vendor.id);
     const blocked = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(blocked.status, "blocked");
     assert.equal(blocked.sent, 0);
@@ -308,6 +338,7 @@ describe("campaigns: cart identity + consent guardrails", () => {
       data: { phone: "22890000999", marketingConsent: false, marketingConsentRevokedAt: new Date() },
     });
 
+    await reachable(vendor.id);
     const blocked = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(blocked.status, "blocked");
     assert.equal(blocked.sent, 0);
@@ -333,6 +364,7 @@ describe("campaigns: cart identity + consent guardrails", () => {
     assert.ok(fresh, "fresh approval should return the updated campaign");
     assert.equal(fresh.status, "approved");
 
+    await reachable(vendor.id);
     const final = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(final.status, "stubbed");
     assert.equal(final.sent, 1);
@@ -425,6 +457,7 @@ describe("campaigns: approval preview and merchant action", () => {
     const rejected = await rejectRecoveryCampaignApproval(vendor.id, draft.id);
     assert.equal(rejected?.status, "draft");
 
+    await reachable(vendor.id);
     const blockedBeforeApproval = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(blockedBeforeApproval.status, "approval_required");
 
@@ -436,6 +469,7 @@ describe("campaigns: approval preview and merchant action", () => {
     assert.equal(approved?.status, "approved");
     assert.equal(approved?.approvedForPhone, customer.phone);
 
+    await reachable(vendor.id);
     const result = await dispatchRecoveryCampaign(vendor.id, draft.id);
     assert.equal(result.status, "stubbed");
     assert.equal(result.sent, 1);

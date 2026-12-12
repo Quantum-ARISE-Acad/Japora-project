@@ -12,7 +12,7 @@
  */
 import { prisma } from "./db";
 import { logger } from "./logger";
-import { sendWhatsApp, sendWhatsAppTemplate } from "./whatsapp";
+import { sendToBuyer, sendWhatsAppTemplate } from "./whatsapp";
 import { freeBroadcastRecipientsPerMonth } from "./billing";
 import {
   isCustomerVip,
@@ -381,9 +381,14 @@ export async function processBroadcastQueue(limit = QUEUE_BATCH_SIZE): Promise<{
             components: templateParams.length ? [{ type: "body", parameters: templateParams.map((key) => ({ type: "text", text: values[key as keyof typeof values] ?? "" })) }] : undefined,
             broadcastId: recipient.broadcastId,
           })
-        : await sendWhatsApp({
+        : await sendToBuyer({
             vendorId: recipient.vendorId,
             to: normalizePhone(customer.phone),
+            // A broadcast is marketing. Meta delivers free-form text only
+            // inside an open window, so most cold recipients need the
+            // template mode above; this branch now says so instead of
+            // collecting 131047s nobody reads.
+            category: "marketing",
             body: personalizeBroadcastMessage(recipient.broadcast.body, values),
             broadcastId: recipient.broadcastId,
           });
@@ -391,7 +396,13 @@ export async function processBroadcastQueue(limit = QUEUE_BATCH_SIZE): Promise<{
         where: { id: recipient.id },
         data: result.status === "failed"
           ? { status: "failed", error: result.error || "WhatsApp a refusé l’envoi." }
-          : { status: result.status === "stubbed" ? "stubbed" : "sent", sentAt: new Date() },
+          : result.status === "skipped"
+            ? {
+                status: "failed",
+                error:
+                  "Fenêtre de 24 h fermée et aucun modèle marketing approuvé : Meta ne délivre pas ce message.",
+              }
+            : { status: result.status === "stubbed" ? "stubbed" : "sent", sentAt: new Date() },
       });
       if (result.status === "failed") logger.warn("broadcast.recipient_failed", { broadcastId: recipient.broadcastId, customerId: recipient.customerId, error: result.error });
     } catch (error) {

@@ -15,7 +15,7 @@ import { randomBytes } from "node:crypto";
 import { prisma } from "./db";
 import { logger } from "./logger";
 import { normalizePhone, isValidPhone } from "./otp";
-import { sendWhatsApp } from "./whatsapp";
+import { sendToBuyer } from "./whatsapp";
 
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LEN = 6;
@@ -245,11 +245,25 @@ export async function inviteByPhones(opts: {
   cooperative: { id: string; name: string; joinCode: string };
   phones: string[];
   appBaseUrl: string;
-  send?: typeof sendWhatsApp;
+  /** Injectable for tests. Defaults to the window-aware gateway. */
+  send?: (msg: {
+    vendorId: string;
+    to: string;
+    body: string;
+  }) => Promise<{ status: string }>;
 }): Promise<CooperativeInviteSummary> {
   const joinUrl = `${opts.appBaseUrl.replace(/\/$/, "")}/join/${opts.cooperative.joinCode}`;
   const phones = opts.phones.slice(0, 200);
-  const send = opts.send ?? sendWhatsApp;
+  // These are COLD invitations to people who have never written to the shop,
+  // so every one of them resolves to a closed window. Meta's policy of
+  // 23 September 2026 prohibits business-initiated messages without prior
+  // opt-in, and without an approved template nothing is delivered anyway.
+  // Routing them through the gateway stops Japora attempting a prohibited
+  // send 200 numbers at a time, and reports it instead of counting it as
+  // "accepted by the API".
+  const send =
+    opts.send ?? ((m: { vendorId: string; to: string; body: string }) =>
+      sendToBuyer({ ...m, category: "marketing" }));
   let acceptedByApi = 0;
   let simulated = 0;
   const failedPhones: string[] = [];

@@ -109,6 +109,8 @@ model Vendor {
   reviews               Review[]         @relation("VendorReviews")
   paymentLinks          PaymentLink[]    @relation("VendorPaymentLinks")
   funnelEvents          FunnelEvent[]    @relation("VendorFunnelEvents")
+  buyerWindows          BuyerWindow[]    @relation("VendorBuyerWindows")
+  messagingUsage        MessagingUsage[] @relation("VendorMessagingUsage")
   cooperative           Cooperative?     @relation("CooperativeMembers", fields: [cooperativeId], references: [id], onDelete: SetNull)
 
   @@index([deletedAt])
@@ -363,6 +365,9 @@ model Customer {
   marketingConsentBasis   String?
   marketingConsentAt       DateTime?
   marketingConsentRevokedAt DateTime?
+  /// WhatsApp Business-Scoped User ID. Stable per (business, person), and
+  /// the only identifier that survives a buyer changing phone number.
+  bsuid                   String?
   createdAt               DateTime     @default(now())
   deletedAt               DateTime?
 
@@ -372,6 +377,7 @@ model Customer {
 
   @@unique([vendorId, phone])
   @@index([vendorId])
+  @@index([vendorId, bsuid])
 }
 
 // Soko receivables — vendor-tracked IOUs for "pay later" orders. Order link
@@ -553,7 +559,7 @@ model WhatsAppMessage {
   direction String // IN | OUT
   contact   String // phone number
   body      String
-  status    String   @default("stubbed") // stubbed | sent | delivered | read | received | failed
+  status    String   @default("stubbed") // stubbed | sent | delivered | read | received | failed | skipped
   // Provider message id (Meta wamid) for OUT messages — lets the status webhook
   // match delivery/read receipts back to the row.
   messageId   String?
@@ -709,4 +715,73 @@ model BotHandoff {
 
   @@index([vendorId, contact])
   @@index([vendorId, resolvedAt])
+}
+
+/// What WhatsApp will let Japora send this buyer, and for how long.
+///
+/// One row per (shop, buyer). `lastInboundAt` opens the 24-hour service
+/// window; a Click-to-WhatsApp referral grants a 7-day free entry window that
+/// the shop's next reply starts. Without this table every send is a guess, and
+/// the guess the code used to make — that an in-window reply is free — stopped
+/// being true on 1 October 2026.
+model BuyerWindow {
+  id       String @id @default(cuid())
+  vendorId String
+  vendor   Vendor @relation("VendorBuyerWindows", fields: [vendorId], references: [id], onDelete: Cascade)
+
+  /// Digits only, normalised the same way everywhere.
+  phone String
+
+  /// Last message FROM the buyer. Opens the 24-hour service window.
+  lastInboundAt DateTime
+
+  /// Click-to-WhatsApp attribution, kept for as long as the buyer is known.
+  ctwaClid     String?
+  ctwaSourceId String?
+
+  /// When the referral arrived. An unspent referral expires with the service
+  /// window: a click two days ago entitles the shop to nothing today.
+  ctwaReferralAt DateTime?
+
+  /// Set by the first reply after a referral, not by the click itself.
+  freeEntryExpiresAt DateTime?
+
+  /// Business-Scoped User ID, mirrored here so a send needs one read.
+  bsuid String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([vendorId, phone])
+  @@index([vendorId])
+  @@index([freeEntryExpiresAt])
+}
+
+/// Free service messages used this month, metered where Meta meters them.
+///
+/// The allowance is 1,000 per business phone number per calendar month, with
+/// no rollover — so it is keyed on the sending number, not the shop. Two shops
+/// on Japora's shared number draw from one allowance, exactly as they do at
+/// Meta.
+model MessagingUsage {
+  id String @id @default(cuid())
+
+  /// `wa:<phoneNumberId>`, or `vendor:<id>` when no number is configured yet.
+  numberKey String
+
+  /// Calendar month, UTC, as YYYY-MM.
+  period String
+
+  serviceCount Int @default(0)
+
+  /// Informational only: a shared number has no single owner, so this is null
+  /// for pooled rows and cleared rather than cascaded when a shop is deleted.
+  vendorId String?
+  vendor   Vendor? @relation("VendorMessagingUsage", fields: [vendorId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([numberKey, period])
+  @@index([vendorId])
 }
