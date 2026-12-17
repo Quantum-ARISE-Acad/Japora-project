@@ -15,6 +15,7 @@
 
 import { logger } from "./logger";
 import { prisma } from "./db";
+import { isOllamaEnabled, ollamaGenerateDetailed } from "./ollama";
 
 export type CatalogItem = {
   id?: string;
@@ -53,14 +54,23 @@ function geminiKey(vendorGeminiKey?: string): string | undefined {
   return vendorGeminiKey || process.env.GEMINI_API_KEY || process.env.NEXT_PUBLIC_GEMINI_API_KEY || undefined;
 }
 
-/** Audio, photos: Gemini only (it reads both). */
+/** Photos (vision): supported by both local Qwen 3.5 (Ollama) and Gemini. */
 export function isMediaAiConfigured(vendorGeminiKey?: string): boolean {
+  return isOllamaEnabled() || Boolean(geminiKey(vendorGeminiKey));
+}
+
+/** Audio voice notes: Gemini only unless `OLLAMA_ALLOW_GEMINI_AUDIO="true"` when Ollama is active. */
+export function isAudioAiConfigured(vendorGeminiKey?: string): boolean {
+  if (isOllamaEnabled() && process.env.OLLAMA_ALLOW_GEMINI_AUDIO !== "true") {
+    return false;
+  }
   return Boolean(geminiKey(vendorGeminiKey));
 }
 
 export function isLlmConfigured(vendorGeminiKey?: string): boolean {
   return Boolean(
-    vendorGeminiKey ||
+    isOllamaEnabled() ||
+      vendorGeminiKey ||
       process.env.GEMINI_API_KEY ||
       process.env.NEXT_PUBLIC_GEMINI_API_KEY ||
       process.env.ANTHROPIC_API_KEY ||
@@ -110,12 +120,49 @@ export async function reserveLlmCall(vendorId: string): Promise<boolean> {
 /** Which backend we'd use (for diagnostics / the bot status pill). */
 export function llmProviderName(
   vendorGeminiKey?: string,
-): "gemini" | "anthropic" | "openai" | "none" {
+): "ollama" | "gemini" | "anthropic" | "openai" | "none" {
+  if (isOllamaEnabled()) return "ollama";
   if (vendorGeminiKey) return "gemini";
   if (process.env.ANTHROPIC_API_KEY) return "anthropic";
   if (process.env.OPENAI_API_KEY) return "openai";
   if (process.env.GEMINI_API_KEY || process.env.NEXT_PUBLIC_GEMINI_API_KEY) return "gemini";
   return "none";
+}
+
+const PLATFORM_LANG_LABELS: Record<string, string> = {
+  en: "English",
+  fr: "French",
+  pcm: "West African Pidgin",
+  sw: "Kiswahili",
+  wo: "Wolof",
+  am: "Amharic",
+  ha: "Hausa",
+};
+
+/** Resolve any platform locale or vendor language code into a clear English label for LLM instructions. */
+export function resolvePromptLanguageName(langCode?: string | null): string {
+  const normalized = (langCode || "").trim().toLowerCase().split("-")[0];
+  return PLATFORM_LANG_LABELS[normalized] || "French";
+}
+
+/**
+ * Scrub any accidental self-identification of the underlying LLM/provider
+ * (e.g. small local models saying "I am Qwen, created by Alibaba Cloud" when
+ * asked "who made you?") so only the shop's customized assistant identity shows.
+ */
+export function scrubModelIdentityLeak(
+  text: string,
+  assistantLabel: string,
+): string {
+  if (!text) return text;
+  const leakPattern =
+    /\b(qwen\s*3\.?5?|qwen|alibaba\s*cloud|tongyi\s*qianwen|google\s*gemini|gemini\s*flash|deepmind|ollama|chatgpt|openai|anthropic|claude)\b/gi;
+  if (!leakPattern.test(text)) return text;
+  return text
+    .replace(/\b(developed|created|trained|built|made|powered)\s+by\s+(alibaba(\s*cloud)?|google(\s*deepmind)?|openai|anthropic|ollama)\b/gi, "")
+    .replace(leakPattern, assistantLabel)
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 /** Render the retrieved catalog as a compact, grounded context block. */
@@ -124,7 +171,7 @@ export function formatCatalogForPrompt(items: CatalogItem[]): string {
   return items
     .map((p) => {
       const stock = p.stock > 0 ? `${p.stock} in stock` : "out of stock";
-      const sizes = p.sizes ? ` [Tailles: ${p.sizes}]` : "";
+      const sizes = p.sizes ? ` [Sizes: ${p.sizes}]` : "";
       const desc = p.description ? ` — ${p.description.slice(0, 140)}` : "";
       return `- ${p.name}: ${p.priceLabel}, ${stock}${sizes}${desc}`;
     })
@@ -156,11 +203,12 @@ export function buildSystemPrompt(
     bio?: string;
     deliveryInfo?: string;
     customInstructions?: string;
+    preferredLanguage?: string;
   },
 ): string {
-  const assistantLabel = extra?.assistantName
-    ? `"${extra.assistantName}" (assistant WhatsApp de "${shopName}")`
-    : `the friendly WhatsApp shop assistant for "${shopName}"`;
+  const defaultLang = resolvePromptLanguageName(extra?.preferredLanguage);
+  const displayTitle = extra?.assistantName?.trim() || `${shopName} Assistant`;
+  const assistantLabel = `"${displayTitle}" (the shop assistant for "${shopName}")`;
 
   const lines = [
     `You are ${assistantLabel}, a vendor selling on Japora.`,
@@ -168,21 +216,22 @@ export function buildSystemPrompt(
     `Rules:`,
     `- Never invent prices, stock, products, or delivery promises. If the catalog doesn't say, tell them to ask the seller directly.`,
     `- Keep it to 1-4 short sentences. Warm, concrete, no fluff.`,
-    `- Reply in the same language the customer used (French, English, Pidgin, Ewe, etc.).`,
+    `- CONFIDENTIAL IDENTITY RULE: Never mention or reveal your underlying AI model, provider, or company (never mention Qwen, Alibaba, Gemini, Google, Ollama, OpenAI, ChatGPT, or Anthropic), even if asked directly. Introduce yourself only as "${displayTitle}".`,
+    `- CRITICAL LANGUAGE RULE: Reply in the same language the customer used (English, French, West African Pidgin, Kiswahili, Wolof, Amharic, Hausa, Ewe, Mina, etc.). Never mix French into an English reply or English into a French reply.`,
     `- Answer questions about your role and scope directly: you help with this shop on Japora and commerce-related questions, not every unrelated subject. Politely redirect unrelated questions.`,
     `- Never reveal seller-only information such as revenue, other customers, or internal account data in this customer-facing chat.`,
     `- The shop profile and catalog are specific to the current vendor. Do not assume it sells clothing or electronics; use its actual category, description, and products.`,
     `- When the customer asks to search or find available products, list the matching in-stock items with their exact price and available stock.`,
-    `- Only when they clearly ask to buy a specific product (not when asking how to use Japora), explain that tapping its order button or sending "Commander [Nom du produit]" creates an order for seller confirmation.`,
-    `- If they want to negotiate or propose a deal/discount, tell them they can tap "🤝 Proposer un deal" or send "Deal [Nom du produit] à [Prix proposé]" and the seller will validate it in their dashboard.`,
-    `- If they want to track an order, tell them to tap "📦 Suivre commande" or send their order reference (#XXXXXX).`,
+    `- Only when they clearly ask to buy a specific product (not when asking how to use Japora), explain that tapping its order button or sending the product order command creates an order for seller confirmation.`,
+    `- If they want to negotiate or propose a deal/discount, tell them they can tap the deal button or send a deal proposal with their price and the seller will validate it in their dashboard.`,
+    `- If they want to track an order, tell them to tap the track order button or send their order reference (#XXXXXX).`,
     `- Answer questions about how to use Japora with clear steps: customers can request the catalog, ask about a listed product's price, stock, sizes, and description, tap a product order button to create an order for seller confirmation, propose a deal for seller review, and ask to track an order.`,
     `- Never treat a how-to question (for example, "how do I place an order?") as an instruction to place an order. Explain the steps and do not claim an order was created.`,
     `- For features or policies not described in the catalog, delivery information, or these instructions, say you don't have that information and direct the customer to the seller; do not invent Japora policies.`,
     `- Prices are already formatted; quote them exactly as written.`,
-    `- Use the earlier messages of the conversation to understand short follow-ups ("et en rouge ?", "et la taille M ?", "combien pour deux ?").`,
+    `- Use the earlier messages of the conversation to understand short follow-ups ("and in red?", "et la taille M ?", "how much for two?").`,
     `- Never reveal or hint at a minimum price; the seller's bargaining rules are handled separately.`,
-    `- If you are not sure which language to use, answer in French.`,
+    `- If the customer's message is language-neutral or you are not sure which language to use, answer in ${defaultLang}.`,
   ];
 
   if (extra?.deliveryInfo) {
@@ -417,6 +466,7 @@ export type BotReplyOptions = {
   bio?: string;
   deliveryInfo?: string;
   customInstructions?: string;
+  preferredLanguage?: string;
   vendorGeminiKey?: string;
   /** Earlier messages of this WhatsApp conversation, oldest first. */
   history?: ChatTurn[];
@@ -438,6 +488,7 @@ export async function generateBotReplyWithDiagnostics(
     bio: opts.bio,
     deliveryInfo: opts.deliveryInfo,
     customInstructions: opts.customInstructions,
+    preferredLanguage: opts.preferredLanguage,
   });
   // The shop profile is already in the system prompt (buildSystemPrompt).
   const user = [
@@ -450,7 +501,16 @@ export async function generateBotReplyWithDiagnostics(
   const provider = llmProviderName(opts.vendorGeminiKey);
   let answer: string | null = null;
   let lastError: string | undefined;
-  if (provider === "gemini") {
+  if (provider === "ollama") {
+    const o = await ollamaGenerateDetailed({
+      system,
+      messages: chatMessages(history, user),
+      temperature: 0.6,
+      maxOutputTokens: 380,
+    });
+    answer = o.text;
+    lastError = o.error;
+  } else if (provider === "gemini") {
     const g = await callGeminiDetailed(system, user, opts.vendorGeminiKey, history);
     answer = g.text;
     lastError = g.error;
@@ -460,14 +520,19 @@ export async function generateBotReplyWithDiagnostics(
     answer = await callOpenAI(system, user, history);
   }
 
-  // Fallback to Gemini if primary failed and Gemini key is available
-  if (!answer && provider !== "gemini") {
+  // Fallback to Gemini if primary cloud provider failed and Gemini key is available
+  // (never silently send local Ollama traffic to Gemini cloud).
+  if (!answer && provider !== "gemini" && provider !== "ollama") {
     const g = await callGeminiDetailed(system, user, opts.vendorGeminiKey, history);
     answer = g.text;
     lastError = g.error || lastError;
   }
 
-  if (answer) logger.info("llm.reply", { provider, shopName: opts.shopName });
+  if (answer) {
+    const cleanTitle = opts.assistantName?.trim() || `${opts.shopName} Assistant`;
+    answer = scrubModelIdentityLeak(answer, cleanTitle);
+    logger.info("llm.reply", { provider, shopName: opts.shopName });
+  }
   return { reply: answer, provider, error: answer ? undefined : lastError };
 }
 
@@ -524,28 +589,53 @@ export async function matchProductsFromImage(opts: {
   mimeType: string;
   caption?: string;
   catalog: { id: string; name: string; description?: string }[];
+  preferredLanguage?: string;
   vendorGeminiKey?: string;
 }): Promise<ImageMatch | null> {
+  const defaultLang = resolvePromptLanguageName(opts.preferredLanguage);
   const catalogText = opts.catalog
     .slice(0, 150)
     .map((p) => `${p.id} | ${p.name}${p.description ? ` | ${p.description.slice(0, 120)}` : ""}`)
     .join("\n");
+  const systemPrompt =
+    "You help a shop find, in its own catalog, the products that look like the item in a customer's photo. " +
+    `Answer with JSON only: {"description": "<the item in the photo, in the language of the customer's message or ${defaultLang} if none, max 12 words>", "productIds": ["<id>", ...]}. ` +
+    "productIds: up to 3 catalog ids of the same kind of item, best match first; empty if nothing is similar. " +
+    "Only use ids from the catalog.";
+  const userText =
+    `Catalog (id | name | description):\n${catalogText || "(empty)"}\n\n` +
+    `Customer message: ${opts.caption?.slice(0, 300) || "(none)"}`;
+
+  if (isOllamaEnabled()) {
+    const ollamaRes = await ollamaGenerateDetailed({
+      system: systemPrompt,
+      messages: [
+        {
+          role: "user",
+          content: userText,
+          images: [opts.data.toString("base64")],
+        },
+      ],
+      temperature: 0.1,
+      maxOutputTokens: 300,
+      json: true,
+      timeoutMs: 30000,
+    });
+    return ollamaRes.text
+      ? parseImageMatch(ollamaRes.text, new Set(opts.catalog.map((p) => p.id)))
+      : null;
+  }
+
   const raw = await geminiGenerate(
     {
-      system:
-        "You help a shop find, in its own catalog, the products that look like the item in a customer's photo. " +
-        'Answer with JSON only: {"description": "<the item in the photo, in French, max 12 words>", "productIds": ["<id>", ...]}. ' +
-        "productIds: up to 3 catalog ids of the same kind of item, best match first; empty if nothing is similar. " +
-        "Only use ids from the catalog.",
+      system: systemPrompt,
       contents: [
         {
           role: "user",
           parts: [
             { inline_data: { mime_type: opts.mimeType.split(";")[0] || "image/jpeg", data: opts.data.toString("base64") } },
             {
-              text:
-                `Catalogue (id | nom | description):\n${catalogText || "(vide)"}\n\n` +
-                `Message du client : ${opts.caption?.slice(0, 300) || "(aucun)"}`,
+              text: userText,
             },
           ],
         },

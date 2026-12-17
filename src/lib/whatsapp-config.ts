@@ -23,14 +23,28 @@ export type WhatsAppDiagnosticAlert = {
   contact?: string;
 };
 
+export type ShopCustomDeal = {
+  id: string;
+  /** Seller-defined deal name, e.g. "2 Bottles Bundle" or "Weekend Promo" */
+  title: string;
+  /** Active product ID from this shop's catalog */
+  productId: string;
+  /** Quantity required/included in this deal (>= 1) */
+  quantity: number;
+  /** Total deal price in major currency units (e.g. 45000 for 45,000 XOF) */
+  dealPriceMajor: number;
+  /** Whether buyers can currently see and claim this deal */
+  active: boolean;
+};
+
 export type WhatsAppAssistantConfig = {
   /** Whether the AI assistant is enabled on the shop & WhatsApp bot */
   aiEnabled: boolean;
-  /** Custom name for the assistant (e.g. "Assistant Kofi Shop") */
+  /** Custom name for the assistant (e.g. "Lizzy Scent Assistant") */
   assistantName: string;
   /** Custom welcome message shown when a customer opens the assistant or says Hi */
   welcomeMessage: string;
-  /** Extra instructions / knowledge base for Gemini (policies, promos, negotiation, etc.) */
+  /** Extra instructions / knowledge base for the assistant (policies, promos, negotiation, etc.) */
   customInstructions: string;
   /** Pre-filled message when a customer scans the WhatsApp QR code */
   whatsappPrefillMessage: string;
@@ -38,6 +52,14 @@ export type WhatsAppAssistantConfig = {
   showQrOnShop: boolean;
   /** Automatically send a WhatsApp message when the vendor changes order status */
   autoNotifyOrderStatus: boolean;
+  /** Master toggle: whether this shop offers deals / price negotiation at all */
+  dealsEnabled: boolean;
+  /** Whether buyers can propose their own custom price offer (in addition to customDeals) */
+  allowBuyerPriceOffer: boolean;
+  /** Seller-defined quick discount percentages (e.g. [5, 10]). Empty by default — Japora never defines discounts for the shop. */
+  dealQuickDiscounts: number[];
+  /** Seller-defined named product/bundle deals */
+  customDeals: ShopCustomDeal[];
   /** Optional per-vendor Meta WhatsApp Cloud API Access Token override */
   whatsappAccessToken: string;
   /** Optional per-vendor Meta WhatsApp Business Account ID (WABA ID) */
@@ -62,11 +84,51 @@ export const DEFAULT_WHATSAPP_ASSISTANT_CONFIG: WhatsAppAssistantConfig = {
   whatsappPrefillMessage: "Bonjour ! Je viens de scanner votre QR code sur Japora. Quels sont vos articles disponibles ?",
   showQrOnShop: true,
   autoNotifyOrderStatus: true,
+  dealsEnabled: true,
+  allowBuyerPriceOffer: true,
+  dealQuickDiscounts: [],
+  customDeals: [],
   whatsappAccessToken: "",
   whatsappBusinessAccountId: "",
   whatsappVerifyToken: "",
   geminiApiKey: "",
 };
+
+function sanitizeQuickDiscounts(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  const nums = raw
+    .map((v) => Math.round(Number(v)))
+    .filter((n) => Number.isFinite(n) && n >= 1 && n <= 80);
+  return [...new Set(nums)].sort((a, b) => a - b).slice(0, 4);
+}
+
+function sanitizeCustomDeals(raw: unknown): ShopCustomDeal[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ShopCustomDeal[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const productId = typeof obj.productId === "string" ? obj.productId.trim().slice(0, 80) : "";
+    const title = typeof obj.title === "string" ? obj.title.trim().slice(0, 80) : "";
+    const quantity = Math.min(100, Math.max(1, Math.round(Number(obj.quantity) || 1)));
+    const dealPriceMajor = Number(obj.dealPriceMajor);
+    if (!productId || !Number.isFinite(dealPriceMajor) || dealPriceMajor <= 0) continue;
+    const id =
+      typeof obj.id === "string" && obj.id.trim()
+        ? obj.id.trim().slice(0, 60)
+        : `deal_${out.length + 1}_${productId.slice(-6)}`;
+    out.push({
+      id,
+      title: title || `${quantity}x Deal`,
+      productId,
+      quantity,
+      dealPriceMajor: Math.round(dealPriceMajor * 100) / 100,
+      active: typeof obj.active === "boolean" ? obj.active : true,
+    });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
 
 /**
  * Extract the vendor's WhatsApp & AI assistant config from `Vendor.uiPrefs`.
@@ -94,6 +156,10 @@ export function parseWhatsAppAssistantConfig(uiPrefs: unknown): WhatsAppAssistan
   }
   if (typeof raw.showQrOnShop === "boolean") out.showQrOnShop = raw.showQrOnShop;
   if (typeof raw.autoNotifyOrderStatus === "boolean") out.autoNotifyOrderStatus = raw.autoNotifyOrderStatus;
+  if (typeof raw.dealsEnabled === "boolean") out.dealsEnabled = raw.dealsEnabled;
+  if (typeof raw.allowBuyerPriceOffer === "boolean") out.allowBuyerPriceOffer = raw.allowBuyerPriceOffer;
+  if (Array.isArray(raw.dealQuickDiscounts)) out.dealQuickDiscounts = sanitizeQuickDiscounts(raw.dealQuickDiscounts);
+  if (Array.isArray(raw.customDeals)) out.customDeals = sanitizeCustomDeals(raw.customDeals);
   if (typeof raw.whatsappAccessToken === "string") out.whatsappAccessToken = raw.whatsappAccessToken.trim();
   if (typeof raw.whatsappBusinessAccountId === "string") out.whatsappBusinessAccountId = raw.whatsappBusinessAccountId.trim();
   if (typeof raw.whatsappVerifyToken === "string") out.whatsappVerifyToken = raw.whatsappVerifyToken.trim();
@@ -134,6 +200,10 @@ export function sanitizeWhatsAppAssistantPatch(
   }
   if (typeof obj.showQrOnShop === "boolean") next.showQrOnShop = obj.showQrOnShop;
   if (typeof obj.autoNotifyOrderStatus === "boolean") next.autoNotifyOrderStatus = obj.autoNotifyOrderStatus;
+  if (typeof obj.dealsEnabled === "boolean") next.dealsEnabled = obj.dealsEnabled;
+  if (typeof obj.allowBuyerPriceOffer === "boolean") next.allowBuyerPriceOffer = obj.allowBuyerPriceOffer;
+  if (obj.dealQuickDiscounts !== undefined) next.dealQuickDiscounts = sanitizeQuickDiscounts(obj.dealQuickDiscounts);
+  if (obj.customDeals !== undefined) next.customDeals = sanitizeCustomDeals(obj.customDeals);
   if (typeof obj.whatsappAccessToken === "string") next.whatsappAccessToken = obj.whatsappAccessToken.trim();
   if (typeof obj.whatsappBusinessAccountId === "string") next.whatsappBusinessAccountId = obj.whatsappBusinessAccountId.trim();
   if (typeof obj.whatsappVerifyToken === "string") next.whatsappVerifyToken = obj.whatsappVerifyToken.trim();
@@ -177,6 +247,20 @@ export function explainWhatsAppOrAiError(
   const err = rawError || "";
 
   if (stage === "gemini_ai") {
+    if (err.includes("Ollama") || err.includes("11434") || err.includes("ECONNREFUSED")) {
+      return explained(
+        [
+          "Serveur IA local Ollama (Qwen) indisponible",
+          `Impossible de joindre Ollama (${err.slice(0, 140)}). Le bot par mots-clés a pris le relais.`,
+          "Vérifiez que Ollama tourne (`ollama serve`) et que le modèle est présent (`ollama pull qwen3.5:4b`), ou passez JAPORA_AI_PROVIDER=\"gemini\".",
+        ],
+        [
+          "Local Ollama (Qwen) AI server unavailable",
+          `Could not reach Ollama (${err.slice(0, 140)}). The keyword bot answered instead.`,
+          "Check that Ollama is running (`ollama serve`) and the model is pulled (`ollama pull qwen3.5:4b`), or switch JAPORA_AI_PROVIDER=\"gemini\".",
+        ],
+      );
+    }
     if (err.includes("400") || err.includes("API_KEY_INVALID") || err.includes("API key not valid")) {
       return explained(
         [

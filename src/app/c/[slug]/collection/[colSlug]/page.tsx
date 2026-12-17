@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { prisma } from "@/lib/db";
+import { parseWhatsAppAssistantConfig } from "@/lib/whatsapp-config";
 import CatalogClient from "../../CatalogClient";
 import { getPublicLocale, publicText, getServerTr } from "@/lib/public-locale";
 
@@ -55,6 +56,8 @@ export default async function PublicCollectionPage({ params }: Params) {
   ]);
   if (!collection) notFound();
 
+  const waAssistant = parseWhatsAppAssistantConfig(vendor.uiPrefs);
+
   return (
     <div>
       <div className="bg-gradient-to-r from-brand-dark via-brand to-emerald-700 text-white py-2.5 px-4 text-center text-xs font-medium shadow-xs">
@@ -79,6 +82,17 @@ export default async function PublicCollectionPage({ params }: Params) {
         deliveryEnabled={vendor.deliveryEnabled}
         deliveryFeeCents={vendor.deliveryFeeCents}
         deliveryZones={vendor.deliveryZones}
+        assistantConfig={{
+          aiEnabled: waAssistant.aiEnabled,
+          assistantName: waAssistant.assistantName,
+          welcomeMessage: waAssistant.welcomeMessage,
+          whatsappPrefillMessage: waAssistant.whatsappPrefillMessage,
+          showQrOnShop: waAssistant.showQrOnShop,
+          dealsEnabled: waAssistant.dealsEnabled,
+          allowBuyerPriceOffer: waAssistant.allowBuyerPriceOffer,
+          dealQuickDiscounts: waAssistant.dealQuickDiscounts,
+          customDeals: (waAssistant.customDeals || []).filter((d) => d.active),
+        }}
         collections={allCollections.map((c) => ({
           id: c.id,
           name: c.name,

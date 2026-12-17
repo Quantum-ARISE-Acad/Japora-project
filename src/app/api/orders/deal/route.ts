@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { placeDealOrder } from "@/lib/bot";
+import { parseWhatsAppAssistantConfig } from "@/lib/whatsapp-config";
 import { getServerTr } from "@/lib/public-locale";
 
 /**
@@ -29,10 +30,23 @@ export async function POST(req: NextRequest) {
 
     const vendor = await prisma.vendor.findUnique({
       where: { shopSlug },
-      select: { id: true, shopName: true, currency: true },
+      select: { id: true, shopName: true, currency: true, uiPrefs: true },
     });
     if (!vendor) {
       return NextResponse.json({ error: tr("Boutique introuvable.", "Shop not found.") }, { status: 404 });
+    }
+
+    const waConfig = parseWhatsAppAssistantConfig(vendor.uiPrefs);
+    if (!waConfig.dealsEnabled) {
+      return NextResponse.json(
+        {
+          error: tr(
+            "Cette boutique applique des prix fixes et n'accepte pas de propositions de deal.",
+            "This shop has fixed prices and does not accept deal proposals.",
+          ),
+        },
+        { status: 400 },
+      );
     }
 
     const product = await prisma.product.findFirst({
@@ -43,6 +57,30 @@ export async function POST(req: NextRequest) {
     }
 
     const proposedTotalCents = Math.round(proposedPrice * 100);
+    const matchedSellerDeal = (waConfig.customDeals || []).find(
+      (d) =>
+        d.active &&
+        d.productId === product.id &&
+        d.quantity === quantity &&
+        Math.round(d.dealPriceMajor * 100) <= proposedTotalCents,
+    );
+
+    if (!waConfig.allowBuyerPriceOffer && !matchedSellerDeal) {
+      return NextResponse.json(
+        {
+          error: tr(
+            "Cette boutique accepte uniquement les offres spéciales qu'elle a définies.",
+            "This shop only accepts the official deals defined by the shop owner.",
+          ),
+        },
+        { status: 400 },
+      );
+    }
+
+    const dealNote = matchedSellerDeal
+      ? `[Deal boutique: ${matchedSellerDeal.title}]${customNote ? ` ${customNote}` : ""}`
+      : customNote;
+
     const { orderId, refCode, botReply } = await placeDealOrder({
       vendorId: vendor.id,
       fromPhone: customerPhone,
@@ -52,7 +90,8 @@ export async function POST(req: NextRequest) {
       currency: vendor.currency,
       shopName: vendor.shopName,
       quantity,
-      customNote,
+      customNote: dealNote,
+      accepted: Boolean(matchedSellerDeal),
     });
 
     return NextResponse.json({

@@ -21,6 +21,7 @@ import { createForUnpaidOrder } from "./receivables";
 import {
   isLlmConfigured,
   isMediaAiConfigured,
+  isAudioAiConfigured,
   matchProductsFromImage,
   generateBotReplyWithDiagnostics,
   reserveLlmCall,
@@ -675,6 +676,7 @@ async function tryLlmAnswer(opts: {
   bio?: string;
   deliveryInfo?: string;
   customInstructions?: string;
+  preferredLanguage?: string;
   vendorGeminiKey?: string;
   aiEnabled?: boolean;
 }): Promise<{ reply: string | null; topProducts: CatalogItem[]; llmError?: string }> {
@@ -702,6 +704,7 @@ async function tryLlmAnswer(opts: {
       bio: opts.bio,
       deliveryInfo: opts.deliveryInfo,
       customInstructions: opts.customInstructions,
+      preferredLanguage: opts.preferredLanguage,
       vendorGeminiKey: opts.vendorGeminiKey,
     });
     if (!res.reply && res.error) {
@@ -1444,7 +1447,7 @@ export async function transcribeVoiceNote(
   if (!media) return null;
   const vendor = await prisma.vendor.findUnique({ where: { id: vendorId }, select: { uiPrefs: true } });
   const waConfig = parseWhatsAppAssistantConfig(vendor?.uiPrefs);
-  if (waConfig.aiEnabled === false || !isMediaAiConfigured(waConfig.geminiApiKey)) return null;
+  if (waConfig.aiEnabled === false || !isAudioAiConfigured(waConfig.geminiApiKey)) return null;
   if (!(await reserveLlmCall(vendorId))) return null;
   try {
     return await transcribeAudio({ data: media.data, mimeType: media.mimeType, vendorGeminiKey: waConfig.geminiApiKey });
@@ -1479,21 +1482,25 @@ export async function respondToPhoto(
 ): Promise<BotReply> {
   const vendor = await prisma.vendor.findUnique({
     where: { id: vendorId },
-    select: { shopName: true, currency: true, uiPrefs: true },
+    select: { shopName: true, currency: true, language: true, uiPrefs: true },
   });
-  const shopName = vendor?.shopName || "la boutique";
+  const useFr = caption.trim() ? isFrenchMessage(caption) : (vendor?.language || "fr") !== "en";
+  const shopName = vendor?.shopName || (useFr ? "la boutique" : "the shop");
   const currency = vendor?.currency || "XOF";
   const waConfig = parseWhatsAppAssistantConfig(vendor?.uiPrefs);
 
   const gate = await handoffGate(vendorId, fromPhone, caption || "(photo)", shopName);
   if (gate) return gate;
 
+  const menuBtn: BotButton = { id: "MENU", title: useFr ? "Voir catalogue" : "See menu" };
+  const handoffBtn: BotButton = { id: "HANDOFF", title: useFr ? "Parler au vendeur" : "Talk to seller" };
+
   const cannotSee: BotReply = {
-    reply:
-      `Merci pour la photo ! Je ne peux pas l'analyser pour le moment. ` +
-      `Décrivez-moi l'article (type, couleur, taille), ou demandez directement au vendeur.`,
+    reply: useFr
+      ? `Merci pour la photo ! Je ne peux pas l'analyser pour le moment. Décrivez-moi l'article (type, couleur, taille), ou demandez directement au vendeur.`
+      : `Thanks for the photo! I cannot analyze it right now. Describe the item (type, color, size), or ask the seller directly.`,
     intent: "photo_search",
-    buttons: [MENU_BUTTON, HANDOFF_BUTTON],
+    buttons: [menuBtn, handoffBtn],
   };
   if (!media || waConfig.aiEnabled === false || !isMediaAiConfigured(waConfig.geminiApiKey)) return cannotSee;
   if (!(await reserveLlmCall(vendorId))) return cannotSee;
@@ -1509,6 +1516,7 @@ export async function respondToPhoto(
     mimeType: media.mimeType,
     caption,
     catalog: products,
+    preferredLanguage: useFr ? "fr" : vendor?.language || "en",
     vendorGeminiKey: waConfig.geminiApiKey,
   });
   if (!match) return cannotSee;
@@ -1519,25 +1527,41 @@ export async function respondToPhoto(
   const seen = match.description ? ` (${match.description})` : "";
   if (found.length === 0) {
     return {
-      reply:
-        `Je n'ai pas cet article${seen} chez ${shopName}. ` +
-        `Vous pouvez voir le catalogue, ou demander au vendeur s'il peut en trouver.`,
+      reply: useFr
+        ? `Je n'ai pas cet article${seen} chez ${shopName}. Vous pouvez voir le catalogue, ou demander au vendeur s'il peut en trouver.`
+        : `I couldn't find that item${seen} at ${shopName}. You can browse the catalog, or ask the seller if they can source it.`,
       intent: "photo_search",
-      buttons: [MENU_BUTTON, HANDOFF_BUTTON],
+      buttons: [menuBtn, handoffBtn],
     };
   }
   const lines = found.map(
     (p, i) =>
-      `${i + 1}. ${p.name} — ${formatMoney(p.priceCents, currency)}${p.stock > 0 ? ` (${p.stock} disponibles)` : " (épuisé)"}`,
+      `${i + 1}. ${p.name} — ${formatMoney(p.priceCents, currency)}${
+        p.stock > 0
+          ? useFr
+            ? ` (${p.stock} disponibles)`
+            : ` (${p.stock} available)`
+          : useFr
+          ? " (épuisé)"
+          : " (out of stock)"
+      }`,
   );
   const top = found[0];
+  const photoDealsActive =
+    waConfig.dealsEnabled &&
+    (waConfig.allowBuyerPriceOffer ||
+      (waConfig.customDeals || []).some((d) => d.active && d.productId === top.id));
   return {
-    reply: `Voici ce qui ressemble à votre photo${seen} :\n\n${lines.join("\n")}`,
+    reply: useFr
+      ? `Voici ce qui ressemble à votre photo${seen} :\n\n${lines.join("\n")}`
+      : `Here is what matches your photo${seen}:\n\n${lines.join("\n")}`,
     intent: "photo_search",
     buttons: [
-      { id: `ORDER:${top.id}`, title: clampTitle(`Commander ${top.name}`) },
-      { id: `DEAL_PROMPT:${top.id}`, title: "Proposer un prix" },
-      HANDOFF_BUTTON,
+      { id: `ORDER:${top.id}`, title: clampTitle(useFr ? `Commander ${top.name}` : `Order ${top.name}`) },
+      ...(photoDealsActive
+        ? [{ id: `DEAL_PROMPT:${top.id}`, title: useFr ? "Voir / Proposer deal" : "Deals / Offer price" }]
+        : [menuBtn]),
+      handoffBtn,
     ],
   };
 }
@@ -1559,6 +1583,7 @@ export async function respondTo(
       shopName: true,
       shopSlug: true,
       currency: true,
+      language: true,
       tagline: true,
       category: true,
       region: true,
@@ -1575,10 +1600,95 @@ export async function respondTo(
   const currency = vendor?.currency || "XOF";
   const shopName = vendor?.shopName || "our shop";
   const waConfig = parseWhatsAppAssistantConfig(vendor?.uiPrefs);
+  const activeSellerDeals = (waConfig.customDeals || []).filter((d) => d.active);
+  const shopDealsEnabled =
+    waConfig.dealsEnabled && (waConfig.allowBuyerPriceOffer || activeSellerDeals.length > 0);
+
+  const buildSellerDealPrompt = (product: { id: string; name: string; priceCents: number }, useFr: boolean): BotReply => {
+    if (!shopDealsEnabled) {
+      return {
+        reply: useFr
+          ? `Les prix chez ${shopName} sont fixes (${product.name} : ${formatMoney(product.priceCents, currency)}).`
+          : `Prices at ${shopName} are fixed (${product.name}: ${formatMoney(product.priceCents, currency)}).`,
+        intent: "propose_deal",
+        buttons: [
+          { id: `ORDER:${product.id}`, title: useFr ? "Commander" : "Order now" },
+          { id: "MENU", title: useFr ? "Voir catalogue" : "See menu" },
+        ],
+      };
+    }
+
+    const productDeals = activeSellerDeals.filter((d) => d.productId === product.id);
+    const dealButtons: BotButton[] = [];
+
+    for (const d of productDeals.slice(0, 2)) {
+      const dealCents = Math.round(d.dealPriceMajor * 100);
+      dealButtons.push({
+        id: `DEAL_CREATE:${product.id}:${dealCents}:${d.quantity}`,
+        title: clampTitle(`🤝 ${d.title} (${formatMoney(dealCents, currency)})`),
+      });
+    }
+
+    if (dealButtons.length < 2 && waConfig.allowBuyerPriceOffer && waConfig.dealQuickDiscounts.length > 0) {
+      for (const pct of waConfig.dealQuickDiscounts) {
+        if (dealButtons.length >= 2) break;
+        const discountedCents = Math.max(100, Math.round((product.priceCents * ((100 - pct) / 100)) / 100) * 100);
+        dealButtons.push({
+          id: `DEAL_CREATE:${product.id}:${discountedCents}:1`,
+          title: clampTitle(`🤝 -${pct}% (${formatMoney(discountedCents, currency)})`),
+        });
+      }
+    }
+
+    dealButtons.push({
+      id: `ORDER:${product.id}`,
+      title: useFr ? "🛒 Prix normal" : "🛒 Regular price",
+    });
+    if (dealButtons.length < 3) {
+      dealButtons.push({ id: "MENU", title: useFr ? "Voir catalogue" : "See menu" });
+    }
+
+    const sellerDealsLines = productDeals.map(
+      (d) =>
+        `• ${d.title}: ${d.quantity}× ${product.name} — ${formatMoney(Math.round(d.dealPriceMajor * 100), currency)}`,
+    );
+
+    if (!waConfig.allowBuyerPriceOffer) {
+      return {
+        reply:
+          productDeals.length > 0
+            ? useFr
+              ? `🤝 Offres officielles de ${shopName} sur "${product.name}" :\n\n${sellerDealsLines.join("\n")}\n\nTouchez une offre ci-dessous pour en profiter.`
+              : `🤝 Official ${shopName} deals for "${product.name}":\n\n${sellerDealsLines.join("\n")}\n\nTap a deal below to claim it.`
+            : useFr
+            ? `Aucune offre spéciale n'est active sur "${product.name}" pour le moment.`
+            : `No special deal is active on "${product.name}" right now.`,
+        intent: "propose_deal",
+        buttons: dealButtons.slice(0, 3),
+      };
+    }
+
+    const header = useFr
+      ? `🤝 Deal sur "${product.name}" (Prix affiché : ${formatMoney(product.priceCents, currency)}) :`
+      : `🤝 Deal on "${product.name}" (Listed price: ${formatMoney(product.priceCents, currency)}):`;
+    const bodyLines = [
+      ...(sellerDealsLines.length > 0 ? ["", ...sellerDealsLines] : []),
+      "",
+      useFr
+        ? `Écrivez directement le prix que vous proposez, par exemple :\n"Deal ${product.name} à [votre prix]"`
+        : `Send the price you want to offer, for example:\n"Deal ${product.name} at [your price]"`,
+    ];
+
+    return {
+      reply: [header, ...bodyLines].join("\n"),
+      intent: "propose_deal",
+      buttons: dealButtons.slice(0, 3),
+    };
+  };
 
   const deliveryInfo = vendor?.deliveryEnabled
-    ? `Livraison disponible (Frais: ${formatMoney(vendor.deliveryFeeCents, currency)}; Zones: ${vendor.deliveryZones || "Standard"}).`
-    : "Retrait en boutique ou accord par WhatsApp.";
+    ? `Delivery available (Base fee: ${formatMoney(vendor.deliveryFeeCents, currency)}; Zones: ${vendor.deliveryZones || "Standard"}).`
+    : "In-store pickup or delivery arranged directly via WhatsApp.";
 
   // Away-hours gate: if closed and an away message is set, lead with it.
   const open = isOpenNow(parseHours(vendor?.businessHours), vendor?.tzOffsetMinutes ?? 0);
@@ -1631,6 +1741,33 @@ export async function respondTo(
     const qty = Math.max(1, parseInt(parts[3] || "1", 10) || 1);
     const product = await findProductForButton(id);
     if (product && proposedCents > 0) {
+      const useFr = (vendor?.language || "fr") !== "en";
+      if (!shopDealsEnabled) {
+        return withAway(buildSellerDealPrompt(product, useFr));
+      }
+      const matchedSellerDeal = activeSellerDeals.find(
+        (d) =>
+          d.productId === product.id &&
+          d.quantity === qty &&
+          Math.round(d.dealPriceMajor * 100) <= proposedCents,
+      );
+      if (matchedSellerDeal) {
+        const { botReply } = await placeDealOrder({
+          vendorId,
+          fromPhone,
+          product,
+          proposedTotalCents: proposedCents,
+          currency,
+          shopName,
+          quantity: qty,
+          customNote: `[Deal boutique: ${matchedSellerDeal.title}]`,
+          accepted: true,
+        });
+        return withAway(botReply);
+      }
+      if (!waConfig.allowBuyerPriceOffer) {
+        return withAway(buildSellerDealPrompt(product, useFr));
+      }
       return withAway(
         await negotiate({ vendorId, fromPhone, product, quantity: qty, currency, shopName }, proposedCents),
       );
@@ -1642,39 +1779,29 @@ export async function respondTo(
     const id = raw.slice(raw.indexOf(":") + 1).trim();
     const product = await findProductForButton(id);
     if (product) {
-      const offer10 = Math.round((product.priceCents * 0.9) / 100) * 100;
-      const offer15 = Math.round((product.priceCents * 0.85) / 100) * 100;
-      return withAway({
-        reply:
-          `🤝 Proposer un deal sur "${product.name}" (Prix actuel : ${formatMoney(product.priceCents, currency)}) :\n\n` +
-          `• Choisissez une offre rapide ci-dessous\n` +
-          `• Ou écrivez directement votre prix, par exemple :\n` +
-          `"Deal ${product.name} à ${Math.round((product.priceCents * 0.8) / 100)}"`,
-        intent: "propose_deal",
-        buttons: [
-          {
-            id: `DEAL_CREATE:${product.id}:${offer10}:1`,
-            title: clampTitle(`🤝 -10% (${formatMoney(offer10, currency)})`),
-          },
-          {
-            id: `DEAL_CREATE:${product.id}:${offer15}:1`,
-            title: clampTitle(`🤝 -15% (${formatMoney(offer15, currency)})`),
-          },
-          {
-            id: `ORDER:${product.id}`,
-            title: "🛒 Prix normal",
-          },
-        ],
-      });
+      const useFr = (vendor?.language || "fr") !== "en";
+      return withAway(buildSellerDealPrompt(product, useFr));
     }
   }
 
   // Button fast-path: DEAL (list products to propose a deal on)
   if (/^DEAL$/i.test(raw)) {
+    const useFr = (vendor?.language || "fr") !== "en";
+    if (!shopDealsEnabled) {
+      return withAway({
+        reply: useFr
+          ? `Les prix chez ${shopName} sont fixes.`
+          : `Prices at ${shopName} are fixed.`,
+        intent: "propose_deal",
+        buttons: [{ id: "MENU", title: useFr ? "Voir catalogue" : "See menu" }],
+      });
+    }
     const products = await topActiveProducts(vendorId, 5);
     if (products.length === 0) {
       return withAway({
-        reply: `Aucun produit actif pour proposer un deal pour le moment.`,
+        reply: useFr
+          ? `Aucun produit actif pour proposer un deal pour le moment.`
+          : `No active products available for deals right now.`,
         intent: "propose_deal",
       });
     }
@@ -1682,10 +1809,9 @@ export async function respondTo(
       (p, i) => `${i + 1}. ${p.name} — ${formatMoney(p.priceCents, currency)}`,
     );
     return withAway({
-      reply:
-        `🤝 Sur quel article de ${shopName} souhaitez-vous proposer un deal ?\n\n` +
-        `${lines.join("\n")}\n\n` +
-        `Appuyez sur un article ci-dessous ou écrivez :\n"Deal [Nom du produit] à [Votre prix]"`,
+      reply: useFr
+        ? `🤝 Sur quel article de ${shopName} souhaitez-vous voir ou proposer un deal ?\n\n${lines.join("\n")}`
+        : `🤝 Which item at ${shopName} would you like to check or offer a deal on?\n\n${lines.join("\n")}`,
       intent: "propose_deal",
       buttons: products.slice(0, 3).map((p) => ({
         id: `DEAL_PROMPT:${p.id}`,
@@ -1822,6 +1948,7 @@ export async function respondTo(
     }
 
     case "propose_deal": {
+      const useFr = isFrenchMessage(raw);
       const phrase = parsed.productMatches[0] || "";
       const product =
         (phrase ? await findBestProductMatch(vendorId, phrase) : null) ||
@@ -1830,44 +1957,53 @@ export async function respondTo(
 
       if (!product) {
         return withAway({
-          reply: `Aucun produit disponible dans ${shopName} pour proposer un deal.`,
+          reply: useFr
+            ? `Aucun produit disponible dans ${shopName} pour le moment.`
+            : `No products available at ${shopName} right now.`,
           intent: "propose_deal",
           buttons: [MENU_BUTTON],
         });
       }
 
+      if (!shopDealsEnabled) {
+        return withAway(buildSellerDealPrompt(product, useFr));
+      }
+
       if (parsed.proposedPrice && parsed.proposedPrice > 0) {
-        // User supplied a price in major currency units (e.g. 8000 FCFA -> 800000 cents)
+        const qty = parsed.quantity ?? 1;
         const proposedTotalCents = Math.round(parsed.proposedPrice * 100);
+        const matchedSellerDeal = activeSellerDeals.find(
+          (d) =>
+            d.productId === product.id &&
+            d.quantity === qty &&
+            Math.round(d.dealPriceMajor * 100) <= proposedTotalCents,
+        );
+        if (matchedSellerDeal) {
+          const { botReply } = await placeDealOrder({
+            vendorId,
+            fromPhone,
+            product,
+            proposedTotalCents,
+            currency,
+            shopName,
+            quantity: qty,
+            customNote: `[Deal boutique: ${matchedSellerDeal.title}]`,
+            accepted: true,
+          });
+          return withAway(botReply);
+        }
+        if (!waConfig.allowBuyerPriceOffer) {
+          return withAway(buildSellerDealPrompt(product, useFr));
+        }
         return withAway(
           await negotiate(
-            { vendorId, fromPhone, product, quantity: parsed.quantity ?? 1, currency, shopName },
+            { vendorId, fromPhone, product, quantity: qty, currency, shopName },
             proposedTotalCents,
           ),
         );
       }
 
-      // No price specified yet -> offer quick deal buttons on the matched product
-      const offer10 = Math.round((product.priceCents * 0.9) / 100) * 100;
-      const offer15 = Math.round((product.priceCents * 0.85) / 100) * 100;
-      return withAway({
-        reply:
-          `🤝 Vous souhaitez proposer un deal sur "${product.name}" (Prix catalogue : ${formatMoney(product.priceCents, currency)}) !\n\n` +
-          `Choisissez une offre ci-dessous ou envoyez directement :\n` +
-          `"Deal ${product.name} à ${Math.round((product.priceCents * 0.8) / 100)}"`,
-        intent: "propose_deal",
-        buttons: [
-          {
-            id: `DEAL_CREATE:${product.id}:${offer10}:1`,
-            title: clampTitle(`🤝 -10% (${formatMoney(offer10, currency)})`),
-          },
-          {
-            id: `DEAL_CREATE:${product.id}:${offer15}:1`,
-            title: clampTitle(`🤝 -15% (${formatMoney(offer15, currency)})`),
-          },
-          { id: "DEAL", title: "Autres produits" },
-        ],
-      });
+      return withAway(buildSellerDealPrompt(product, useFr));
     }
 
     case "track_order": {
@@ -1896,6 +2032,7 @@ export async function respondTo(
           bio: vendor?.bio,
           deliveryInfo,
           customInstructions: waConfig.customInstructions,
+          preferredLanguage: vendor?.language,
           vendorGeminiKey: waConfig.geminiApiKey,
           aiEnabled: waConfig.aiEnabled,
         });
@@ -1946,7 +2083,9 @@ export async function respondTo(
           ? [{ id: "MENU", title: frenchMessage ? "Voir catalogue" : "See menu" }]
           : [
               { id: `ORDER:${product.id}`, title: frenchMessage ? "Commander" : "Order this" },
-              { id: `DEAL_PROMPT:${product.id}`, title: frenchMessage ? "🤝 Proposer deal" : "🤝 Propose deal" },
+              ...(shopDealsEnabled
+                ? [{ id: `DEAL_PROMPT:${product.id}`, title: frenchMessage ? "🤝 Proposer deal" : "🤝 Propose deal" }]
+                : []),
               { id: "MENU", title: frenchMessage ? "Voir catalogue" : "See menu" },
             ],
       });
@@ -2001,6 +2140,7 @@ export async function respondTo(
         bio: vendor?.bio,
         deliveryInfo,
         customInstructions: waConfig.customInstructions,
+        preferredLanguage: vendor?.language,
         vendorGeminiKey: waConfig.geminiApiKey,
         aiEnabled: waConfig.aiEnabled,
       });
@@ -2038,7 +2178,9 @@ export async function respondTo(
         buttons: [
           { id: "MENU", title: frenchQuestion ? "Voir catalogue" : "See menu" },
           { id: "TRACK", title: frenchQuestion ? "Suivre commande" : "Track order" },
-          { id: "DEAL", title: frenchQuestion ? "Proposer un deal" : "Propose a deal" },
+          ...(shopDealsEnabled
+            ? [{ id: "DEAL", title: frenchQuestion ? "Proposer un deal" : "Propose a deal" }]
+            : []),
         ],
       });
     }
@@ -2098,6 +2240,7 @@ export async function respondTo(
         bio: vendor?.bio,
         deliveryInfo,
         customInstructions: waConfig.customInstructions,
+        preferredLanguage: vendor?.language,
         vendorGeminiKey: waConfig.geminiApiKey,
         aiEnabled: waConfig.aiEnabled,
       });
@@ -2108,10 +2251,12 @@ export async function respondTo(
           id: `ORDER:${firstInStock.id}`,
           title: clampTitle(`🛒 ${firstInStock.name}`),
         });
-        actionButtons.push({
-          id: `DEAL_PROMPT:${firstInStock.id}`,
-          title: clampTitle(`🤝 Deal ${firstInStock.name}`),
-        });
+        if (shopDealsEnabled) {
+          actionButtons.push({
+            id: `DEAL_PROMPT:${firstInStock.id}`,
+            title: clampTitle(`🤝 Deal ${firstInStock.name}`),
+          });
+        }
       }
       actionButtons.push(MENU_BUTTON);
       if (actionButtons.length < 3) {

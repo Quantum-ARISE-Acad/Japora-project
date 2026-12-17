@@ -12,6 +12,8 @@ import {
 import { findCategory, findRegion } from "@/lib/regions";
 import { logger } from "@/lib/logger";
 import { getServerTr } from "@/lib/public-locale";
+import { getDashboardLocale } from "@/lib/dashboard-lang";
+import { isOllamaEnabled, ollamaGenerateDetailed } from "@/lib/ollama";
 
 export async function POST(req: NextRequest) {
   const tr = await getServerTr();
@@ -48,6 +50,14 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  const dashboardLocale = await getDashboardLocale(vendor.language);
+  const effectiveLang =
+    typeof body.language === "string" && body.language.trim()
+      ? body.language.trim().slice(0, 16)
+      : vendor.language && !["fr", "en"].includes(vendor.language)
+      ? vendor.language
+      : dashboardLocale;
+
   const context = {
     platform,
     storeName: vendor.shopName,
@@ -55,7 +65,7 @@ export async function POST(req: NextRequest) {
     category: findCategory(vendor.category)?.label || vendor.category,
     region: findRegion(vendor.region)?.label || vendor.region,
     bio: vendor.bio,
-    language: vendor.language,
+    language: effectiveLang,
     targetRegion: typeof body.targetRegion === "string" ? body.targetRegion.slice(0, 120) : "",
     productName: product?.name || manualProductName,
     productPrice: product ? formatMoney(product.priceCents, vendor.currency) : "",
@@ -63,6 +73,38 @@ export async function POST(req: NextRequest) {
   };
 
   const fallback = fallbackAdCopy(context);
+
+  if (isOllamaEnabled()) {
+    const prompt = buildAdCopyPrompt(context);
+    const ollamaRes = await ollamaGenerateDetailed({
+      messages: [{ role: "user", content: prompt }],
+      temperature: 0.5,
+      maxOutputTokens: 500,
+      json: true,
+      timeoutMs: 20_000,
+    });
+    if (ollamaRes.text) {
+      try {
+        return NextResponse.json({
+          ...parseAdCopyResponse(ollamaRes.text, effectiveLang),
+          model: ollamaRes.modelUsed,
+          mode: "ai",
+        });
+      } catch {
+        logger.warn("ad_copy.invalid_ollama_output", {
+          model: ollamaRes.modelUsed,
+          vendorId: vendor.id,
+        });
+      }
+    } else {
+      logger.warn("ad_copy.ollama_unavailable", {
+        vendorId: vendor.id,
+        error: ollamaRes.error,
+      });
+    }
+    return NextResponse.json(fallback);
+  }
+
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return NextResponse.json(fallback);
 
@@ -99,7 +141,7 @@ export async function POST(req: NextRequest) {
       if (typeof generated !== "string") continue;
 
       try {
-        return NextResponse.json({ ...parseAdCopyResponse(generated), model, mode: "ai" });
+        return NextResponse.json({ ...parseAdCopyResponse(generated, effectiveLang), model, mode: "ai" });
       } catch {
         logger.warn("ad_copy.invalid_model_output", { model, vendorId: vendor.id });
       }

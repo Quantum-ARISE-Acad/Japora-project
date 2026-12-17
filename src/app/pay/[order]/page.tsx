@@ -6,6 +6,7 @@ import { formatMoney } from "@/lib/utils";
 import { getVendorFedaPayConfig } from "@/lib/payments/fedapay";
 import VerifiedBadge from "@/components/VerifiedBadge";
 import PayClient from "./PayClient";
+import ReturnButton from "@/components/ReturnButton";
 import { getServerTr } from "@/lib/public-locale";
 
 /**
@@ -79,13 +80,19 @@ export default async function PayPage({
   return (
     <div className="min-h-screen bg-arctic-100 px-4 py-8">
       <div className="mx-auto w-full max-w-md a-fade-in">
-        {/* Brand */}
-        <Link href={`/c/${order.vendor.shopSlug}`} className="mb-6 flex items-center justify-center gap-2.5">
-          <span className="grid h-9 w-9 place-items-center rounded-shape-md bg-arctic-800 text-base font-black text-arctic-50">
-            J
-          </span>
-          <span className="a-title-md tracking-[-0.01em] text-arctic-900">Japora</span>
-        </Link>
+        <div className="mb-4 flex items-center justify-between">
+          <ReturnButton
+            fallbackHref={`/c/${order.vendor.shopSlug}`}
+            labelFr={`Retour à ${order.vendor.shopName}`}
+            labelEn={`Back to ${order.vendor.shopName}`}
+          />
+          <Link href={`/c/${order.vendor.shopSlug}`} className="flex items-center gap-2">
+            <span className="grid h-8 w-8 place-items-center rounded-shape-md bg-arctic-800 text-sm font-black text-arctic-50">
+              J
+            </span>
+            <span className="a-title-sm tracking-[-0.01em] text-arctic-900">Japora</span>
+          </Link>
+        </div>
 
         <div className="card overflow-hidden">
           {/* Header: who + how much */}

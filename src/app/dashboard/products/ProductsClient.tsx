@@ -378,6 +378,13 @@ export default function ProductsClient({
               </span>
             )}
           </button>
+          <a
+            href="/dashboard/deals"
+            className="btn-ghost btn-sm font-semibold inline-flex items-center gap-1.5"
+          >
+            <Glyph name="sparkle" size={13} />
+            <span>{tr("Deals & Offres", "Shop Deals")}</span>
+          </a>
           <button
             onClick={importFromWhatsApp}
             disabled={importing}
@@ -823,7 +830,10 @@ export default function ProductsClient({
                   {tr(
                     "Les clients voient seulement le prix affiché. Si vous indiquez un prix minimum, l’assistant WhatsApp marchande seul et accepte toute offre à partir de ce prix, sans jamais descendre en dessous. Sans prix minimum, chaque offre vous est envoyée pour validation.",
                     "Customers only see the shown price. With a minimum price, the WhatsApp assistant bargains on its own and accepts any offer from that price, never below it. Without one, every offer is sent to you for approval.",
-                  )}
+                  )}{" "}
+                  <a href="/dashboard/deals" className="font-semibold text-brand-dark hover:underline">
+                    {tr("Configurer les deals & offres de ma boutique →", "Configure my shop's deals & offers →")}
+                  </a>
                 </p>
                 <div>
                   <label className="label" htmlFor="product-stock">

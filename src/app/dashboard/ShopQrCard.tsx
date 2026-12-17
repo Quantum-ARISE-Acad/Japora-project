@@ -68,9 +68,9 @@ export default function ShopQrCard({
     if (!w) return;
     const subtitle =
       qrType === "whatsapp_ai"
-        ? "Scannez pour discuter avec notre Assistant IA sur WhatsApp, commander & suivre vos colis"
+        ? "Scannez pour discuter avec notre Assistant sur WhatsApp, commander & suivre vos colis"
         : qrType === "shop_ai"
-        ? "Scannez pour ouvrir notre Boutique & Assistant IA Gemini"
+        ? "Scannez pour ouvrir notre Boutique & Assistant en ligne"
         : "Scannez pour parcourir notre catalogue en ligne";
     w.document.write(`<!doctype html><html><head><title>${shopName} — Japora QR</title>
       <style>
@@ -158,7 +158,7 @@ export default function ShopQrCard({
                 {qrType === "whatsapp_ai"
                   ? tr("Redirige directement le client vers l'Assistant IA sur WhatsApp", "Takes the customer straight to the AI assistant on WhatsApp")
                   : qrType === "shop_ai"
-                  ? tr("Ouvre votre boutique avec l'Assistant IA Gemini ouvert et prêt à répondre", "Opens your shop with the Gemini AI assistant open and ready to answer")
+                  ? tr("Ouvre votre boutique avec votre Assistant ouvert et prêt à répondre", "Opens your shop with your assistant open and ready to answer")
                   : tr("Ouvre le catalogue public de votre boutique", "Opens your shop's public catalog")}
               </div>
               <p className="text-xs text-arctic-600 break-all font-mono bg-white/80 p-2 rounded border border-arctic-200">

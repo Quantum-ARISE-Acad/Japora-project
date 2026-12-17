@@ -10,6 +10,8 @@ import { ProductReviews } from "@/components/ProductReviews";
 import { parseDeliveryZones, calculateDeliveryFee } from "@/lib/delivery";
 import ShopCurrencySelector from "@/components/ShopCurrencySelector";
 import ShopAiAssistant from "@/components/ShopAiAssistant";
+import type { ShopCustomDeal } from "@/lib/whatsapp-config";
+import ReturnButton from "@/components/ReturnButton";
 import ShopWhatsAppQrBanner from "@/components/ShopWhatsAppQrBanner";
 import { formatConvertedPrice } from "@/lib/currency";
 import { LanguageSwitcher, usePublicLang } from "@/components/PublicLanguageProvider";
@@ -105,6 +107,10 @@ export default function CatalogClient({
     welcomeMessage?: string;
     whatsappPrefillMessage?: string;
     showQrOnShop?: boolean;
+    dealsEnabled?: boolean;
+    allowBuyerPriceOffer?: boolean;
+    dealQuickDiscounts?: number[];
+    customDeals?: ShopCustomDeal[];
   };
 }) {
   const { tr } = usePublicLang();
@@ -428,6 +434,13 @@ export default function CatalogClient({
       {/* Sticky Header */}
       <header className="sticky top-0 z-20 border-b border-arctic-400/30 bg-white/80 backdrop-blur-glass-thick shadow-xs">
         <div className="mx-auto max-w-5xl px-4 py-5">
+          <div className="mb-3 flex items-center">
+            <ReturnButton
+              fallbackHref={initialCollectionId ? `/c/${shopSlug}` : "/marketplace"}
+              labelFr={initialCollectionId ? "Retour à la boutique" : "Retour"}
+              labelEn={initialCollectionId ? "Back to shop" : "Back"}
+            />
+          </div>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
               {avatarUrl ? (
@@ -1399,7 +1412,7 @@ export default function CatalogClient({
         </div>
       )}
 
-      {/* AI Chatbot Assistant on shop powered by Gemini Flash */}
+      {/* Shop Assistant widget (shows customized shop assistant identity only) */}
       {assistantConfig?.aiEnabled !== false && (
         <ShopAiAssistant
           shopSlug={shopSlug}
@@ -1409,6 +1422,10 @@ export default function CatalogClient({
           assistantName={assistantConfig?.assistantName}
           welcomeMessage={assistantConfig?.welcomeMessage}
           whatsappPrefillMessage={assistantConfig?.whatsappPrefillMessage}
+          dealsEnabled={assistantConfig?.dealsEnabled}
+          allowBuyerPriceOffer={assistantConfig?.allowBuyerPriceOffer}
+          dealQuickDiscounts={assistantConfig?.dealQuickDiscounts}
+          customDeals={assistantConfig?.customDeals}
           externalOpenRequest={aiOpenTrigger}
           cartBarVisible={cart.length > 0 && !open}
           modalOpen={open || Boolean(selectedProduct)}

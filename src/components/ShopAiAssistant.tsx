@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useMemo } from "react";
 import { isStoredWhatsAppNumberValid } from "@/lib/whatsapp-number";
 import QRCode from "qrcode";
 import type { ShopAiActionButton } from "@/app/api/ai/shop-chat/route";
+import type { ShopCustomDeal } from "@/lib/whatsapp-config";
 import { usePublicLang } from "@/components/PublicLanguageProvider";
 import Glyph from "@/components/Glyph";
 
@@ -45,6 +46,10 @@ interface ShopAiAssistantProps {
   assistantName?: string;
   welcomeMessage?: string;
   whatsappPrefillMessage?: string;
+  dealsEnabled?: boolean;
+  allowBuyerPriceOffer?: boolean;
+  dealQuickDiscounts?: number[];
+  customDeals?: ShopCustomDeal[];
   externalOpenRequest?: number;
   cartBarVisible?: boolean;
   modalOpen?: boolean;
@@ -61,6 +66,10 @@ export default function ShopAiAssistant({
   assistantName,
   welcomeMessage,
   whatsappPrefillMessage,
+  dealsEnabled = true,
+  allowBuyerPriceOffer = true,
+  dealQuickDiscounts = [],
+  customDeals = [],
   externalOpenRequest,
   cartBarVisible = false,
   modalOpen = false,
@@ -68,24 +77,43 @@ export default function ShopAiAssistant({
   onBuyNowProductById,
   onViewProductById,
 }: ShopAiAssistantProps) {
-  const { tr } = usePublicLang();
-  const displayAssistantName = assistantName || `Assistant IA ${shopName}`;
+  const { locale, tr } = usePublicLang();
+  const displayAssistantName =
+    assistantName?.trim() || tr(`Assistant ${shopName}`, `${shopName} Assistant`);
+  const activeCustomDeals = useMemo(() => customDeals.filter((d) => d.active), [customDeals]);
+  const canUseDeals = dealsEnabled && (allowBuyerPriceOffer || activeCustomDeals.length > 0);
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"chat" | "deal" | "track" | "qr">("chat");
+
+  const defaultWelcomeText =
+    welcomeMessage ||
+    (canUseDeals
+      ? tr(
+          `Bonjour ! 👋 Je suis **${displayAssistantName}**.\n\nJe peux :\n• Vous présenter le **catalogue** et **chercher un produit disponible**\n• Passer votre **commande** en 1 clic\n• Voir les **deals** de la boutique ou envoyer une offre au vendeur\n• **Suivre l'état de votre commande** en direct`,
+          `Hello! 👋 I am **${displayAssistantName}**.\n\nI can:\n• Show the **catalog** and **find available products**\n• Place your **order** in 1 click\n• Check shop **deals** or send an offer to the seller\n• **Track your order status** live`,
+        )
+      : tr(
+          `Bonjour ! 👋 Je suis **${displayAssistantName}**.\n\nJe peux :\n• Vous présenter le **catalogue** et **chercher un produit disponible**\n• Passer votre **commande** en 1 clic\n• **Suivre l'état de votre commande** en direct`,
+          `Hello! 👋 I am **${displayAssistantName}**.\n\nI can:\n• Show the **catalog** and **find available products**\n• Place your **order** in 1 click\n• **Track your order status** live`,
+        ));
 
   const [messages, setMessages] = useState<Message[]>([
     {
       id: "welcome-1",
       role: "assistant",
-      content:
-        welcomeMessage ||
-        `Bonjour ! 👋 Je suis **${displayAssistantName}**, votre conseiller intelligent propulsé par **Google Gemini**.\n\nJe peux :\n• Vous présenter le **catalogue** et **chercher un produit disponible**\n• Passer votre **commande** en 1 clic\n• Envoyer une **proposition de deal** au vendeur\n• **Suivre l'état de votre commande** en direct`,
+      content: defaultWelcomeText,
       timestamp: new Date().toLocaleTimeString([], {
         hour: "2-digit",
         minute: "2-digit",
       }),
     },
   ]);
+
+  useEffect(() => {
+    setMessages((prev) =>
+      prev.map((m) => (m.id === "welcome-1" ? { ...m, content: defaultWelcomeText } : m)),
+    );
+  }, [defaultWelcomeText]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -131,7 +159,7 @@ export default function ShopAiAssistant({
     if (param === "open" || param === "1" || param === "chat") {
       setIsOpen(true);
       setActiveTab("chat");
-    } else if (param === "deal") {
+    } else if (param === "deal" && canUseDeals) {
       setIsOpen(true);
       setActiveTab("deal");
     } else if (param === "track") {
@@ -148,7 +176,7 @@ export default function ShopAiAssistant({
     };
     window.addEventListener("japora:open-ai-assistant", onOpenEvent);
     return () => window.removeEventListener("japora:open-ai-assistant", onOpenEvent);
-  }, []);
+  }, [canUseDeals]);
 
   useEffect(() => {
     if (externalOpenRequest && externalOpenRequest > 0) {
@@ -208,6 +236,7 @@ export default function ShopAiAssistant({
           shopSlug,
           message: query,
           currency,
+          locale,
           history: messages.map((m) => ({
             role: m.role,
             content: m.content,
@@ -219,8 +248,13 @@ export default function ShopAiAssistant({
       if (Array.isArray(data.catalogSummary) && data.catalogSummary.length > 0) {
         setCatalogList(data.catalogSummary);
         if (!dealProductId) {
-          setDealProductId(data.catalogSummary[0].id);
-          setDealProposedPrice(String(Math.round(data.catalogSummary[0].priceMajor * 0.9)));
+          if (!allowBuyerPriceOffer && activeCustomDeals.length > 0) {
+            setDealProductId(activeCustomDeals[0].productId);
+            setDealQuantity(activeCustomDeals[0].quantity);
+            setDealProposedPrice(String(activeCustomDeals[0].dealPriceMajor));
+          } else {
+            setDealProductId(data.catalogSummary[0].id);
+          }
         }
       }
 
@@ -229,7 +263,10 @@ export default function ShopAiAssistant({
         role: "assistant",
         content:
           data.reply ||
-          "Désolé, je n'ai pas pu traiter votre demande. Essayez à nouveau ou contactez le vendeur sur WhatsApp.",
+          tr(
+            "Désolé, je n'ai pas pu traiter votre demande. Essayez à nouveau ou contactez le vendeur sur WhatsApp.",
+            "Sorry, I couldn't process your request. Please try again or contact the seller on WhatsApp.",
+          ),
         timestamp: new Date().toLocaleTimeString([], {
           hour: "2-digit",
           minute: "2-digit",
@@ -268,10 +305,18 @@ export default function ShopAiAssistant({
         }
         break;
       case "propose_deal":
+        if (!canUseDeals) break;
         if (action.productId) {
           setDealProductId(action.productId);
-          if (action.priceMajor) {
-            setDealProposedPrice(String(Math.round(action.priceMajor * 0.9)));
+          const matchingSellerDeal = activeCustomDeals.find(
+            (d) => d.productId === action.productId,
+          );
+          if (matchingSellerDeal) {
+            setDealQuantity(matchingSellerDeal.quantity);
+            setDealProposedPrice(String(matchingSellerDeal.dealPriceMajor));
+          } else if (allowBuyerPriceOffer) {
+            setDealQuantity(1);
+            setDealProposedPrice("");
           }
         }
         setDealSuccess(null);
@@ -317,20 +362,20 @@ export default function ShopAiAssistant({
           productId: dealProductId,
           proposedPrice: Number(dealProposedPrice),
           quantity: dealQuantity,
-          customerName: dealCustomerName.trim() || "Client Boutique",
+          customerName: dealCustomerName.trim() || tr("Client Boutique", "Store Customer"),
           customerPhone: dealCustomerPhone.trim(),
           note: dealNote.trim(),
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setDealError(data.error || "Impossible d'envoyer votre offre.");
+        setDealError(data.error || tr("Impossible d'envoyer votre offre.", "Could not send your offer."));
       } else {
         setDealSuccess({ refCode: data.refCode, message: data.message });
         setTrackRefInput(data.refCode);
       }
     } catch {
-      setDealError("Erreur réseau lors de l'envoi du deal.");
+      setDealError(tr("Erreur réseau lors de l'envoi du deal.", "Network error while sending your deal."));
     } finally {
       setDealSubmitting(false);
     }
@@ -353,18 +398,18 @@ export default function ShopAiAssistant({
       });
       const data = await res.json();
       if (!res.ok) {
-        setTrackError(data.error || "Impossible de rechercher la commande.");
+        setTrackError(data.error || tr("Impossible de rechercher la commande.", "Could not search for the order."));
         setTrackedOrders([]);
       } else {
         setTrackedOrders(data.orders || []);
         if ((data.orders || []).length === 0) {
           setTrackError(
-            data.message || "Aucune commande trouvée avec ces informations.",
+            data.message || tr("Aucune commande trouvée avec ces informations.", "No order found matching these details."),
           );
         }
       }
     } catch {
-      setTrackError("Erreur réseau lors de la recherche.");
+      setTrackError(tr("Erreur réseau lors de la recherche.", "Network error while searching."));
     } finally {
       setTrackLoading(false);
     }
@@ -391,27 +436,39 @@ export default function ShopAiAssistant({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           shopSlug,
-          message: "Montre-moi le catalogue",
+          message: tr("Montre-moi le catalogue", "Show me the catalog"),
           currency,
+          locale,
         }),
       })
         .then((r) => r.json())
         .then((d) => {
           if (Array.isArray(d.catalogSummary) && d.catalogSummary.length > 0) {
             setCatalogList(d.catalogSummary);
-            setDealProductId(d.catalogSummary[0].id);
-            setDealProposedPrice(String(Math.round(d.catalogSummary[0].priceMajor * 0.9)));
+            if (!allowBuyerPriceOffer && activeCustomDeals.length > 0) {
+              setDealProductId(activeCustomDeals[0].productId);
+              setDealQuantity(activeCustomDeals[0].quantity);
+              setDealProposedPrice(String(activeCustomDeals[0].dealPriceMajor));
+            } else {
+              setDealProductId(d.catalogSummary[0].id);
+            }
           }
         })
         .catch(() => {});
     }
-  }, [isOpen, activeTab, catalogList.length, shopSlug, currency]);
+  }, [isOpen, activeTab, catalogList.length, shopSlug, currency, locale, tr, allowBuyerPriceOffer, activeCustomDeals]);
 
   const quickPrompts = [
-    "Voir le catalogue des produits",
-    "Cherche-moi un produit disponible en stock",
-    "Je veux proposer un deal sur un article",
-    "Suivre ma commande",
+    tr("Voir le catalogue des produits", "Show the product catalog"),
+    tr("Cherche-moi un produit disponible en stock", "Find me an available product in stock"),
+    ...(canUseDeals
+      ? [
+          activeCustomDeals.length > 0
+            ? tr("Quels sont les deals de la boutique ?", "What deals does the shop offer?")
+            : tr("Je veux proposer un deal sur un article", "I want to offer a deal on an item"),
+        ]
+      : []),
+    tr("Suivre ma commande", "Track my order"),
   ];
 
   const renderFormattedText = (text: string) => {
@@ -454,7 +511,11 @@ export default function ShopAiAssistant({
             className="hidden sm:flex items-center gap-2 bg-slate-900/95 border border-emerald-500/40 text-emerald-300 text-xs font-medium px-3.5 py-2 rounded-full shadow-lg backdrop-blur-md cursor-pointer hover:border-signal-fill transition"
           >
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-            <span>{tr("Questions, Catalogue, Deal ou Suivi ? Demandez à l'IA", "Questions, catalog, deal or tracking? Ask the AI")}</span>
+            <span>
+              {canUseDeals
+                ? tr("Questions, Catalogue, Deal ou Suivi ? Discutez avec nous", "Questions, catalog, deal or tracking? Chat with us")
+                : tr("Questions, Catalogue ou Suivi ? Discutez avec nous", "Questions, catalog or tracking? Chat with us")}
+            </span>
           </div>
         )}
 
@@ -483,12 +544,11 @@ export default function ShopAiAssistant({
                 <div>
                   <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
                     {displayAssistantName}
-                    <span className="text-[10px] font-semibold bg-emerald-400/20 text-emerald-200 border border-signal-fill/30 px-2 py-0.5 rounded-full">
-                      Gemini IA
-                    </span>
                   </h3>
                   <p className="text-[11px] text-emerald-100/80 truncate max-w-[230px]">
-                    {tr("Catalogue • Recherche • Deals • Commandes • Suivi", "Catalog • Search • Deals • Orders • Tracking")}
+                    {canUseDeals
+                      ? tr("Catalogue • Recherche • Deals • Commandes • Suivi", "Catalog • Search • Deals • Orders • Tracking")
+                      : tr("Catalogue • Recherche • Commandes • Suivi", "Catalog • Search • Orders • Tracking")}
                   </p>
                 </div>
               </div>
@@ -502,8 +562,8 @@ export default function ShopAiAssistant({
               </button>
             </div>
 
-            {/* 4 Navigation Tabs */}
-            <div className="mt-2.5 grid grid-cols-4 gap-1 rounded-xl bg-slate-950/50 p-1">
+            {/* Navigation Tabs */}
+            <div className={`mt-2.5 grid ${canUseDeals ? "grid-cols-4" : "grid-cols-3"} gap-1 rounded-xl bg-slate-950/50 p-1`}>
               <button
                 type="button"
                 onClick={() => setActiveTab("chat")}
@@ -513,19 +573,21 @@ export default function ShopAiAssistant({
                     : "text-slate-300 hover:text-white"
                 }`}
               >
-                {tr("Chat IA", "AI chat")}
+                {tr("Chat", "Chat")}
               </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab("deal")}
-                className={`rounded-lg py-1.5 text-[11px] font-bold transition cursor-pointer ${
-                  activeTab === "deal"
-                    ? "bg-amber-500 text-white shadow"
-                    : "text-slate-300 hover:text-white"
-                }`}
-              >
-                {tr("Deal", "Deal")}
-              </button>
+              {canUseDeals && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("deal")}
+                  className={`rounded-lg py-1.5 text-[11px] font-bold transition cursor-pointer ${
+                    activeTab === "deal"
+                      ? "bg-amber-500 text-white shadow"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  {tr("Deals", "Deals")}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setActiveTab("track")}
@@ -612,7 +674,7 @@ export default function ShopAiAssistant({
                       <span className="w-2 h-2 rounded-full bg-emerald-400 animate-bounce [animation-delay:0.15s]" />
                       <span className="w-2 h-2 rounded-full bg-emerald-400 animate-bounce [animation-delay:0.3s]" />
                       <span className="text-xs text-slate-400 ml-1">
-                        {tr("Gemini analyse la boutique...", "Gemini is analysing the shop...")}
+                        {tr(`${displayAssistantName} répond...`, `${displayAssistantName} is replying...`)}
                       </span>
                     </div>
                   </div>
@@ -662,58 +724,127 @@ export default function ShopAiAssistant({
             </>
           )}
 
-          {/* TAB 2: PROPOSE A DEAL (SENT TO VENDOR DASHBOARD FOR VALIDATION) */}
-          {activeTab === "deal" && (
+          {/* TAB 2: SELLER-DEFINED DEALS & CUSTOMER PRICE OFFERS */}
+          {activeTab === "deal" && canUseDeals && (
             <div className="flex-1 overflow-y-auto p-4 space-y-4 text-white">
               <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-3.5">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                  {tr("Proposer un Deal au vendeur", "Offer a deal to the vendor")}
+                  {allowBuyerPriceOffer
+                    ? tr("Deals & Offres de la boutique", "Shop Deals & Price Offers")
+                    : tr("Offres spéciales de la boutique", "Official Shop Deals")}
                 </h4>
                 <p className="mt-1 text-xs text-slate-300">
-                  {tr("Proposez votre prix sur un article de", "Offer your price on an item from")} <strong>{shopName}</strong>{tr(". Votre offre est envoyée directement dans le", ". Your offer goes straight to the vendor's")} <strong>{tr("Dashboard du vendeur", "dashboard")}</strong> {tr("et vous recevez une confirmation WhatsApp dès qu'il la valide !", "and you get a WhatsApp confirmation as soon as they accept it!")}
+                  {allowBuyerPriceOffer ? (
+                    <>
+                      {tr("Choisissez un deal défini par", "Choose a deal defined by")} <strong>{shopName}</strong>{" "}
+                      {tr("ou proposez votre prix directement dans le", "or send your price offer straight to the seller's")}{" "}
+                      <strong>{tr("Dashboard du vendeur", "dashboard")}</strong>.
+                    </>
+                  ) : (
+                    <>
+                      {tr("Profitez des offres spéciales définies par", "Claim one of the official deals defined by")}{" "}
+                      <strong>{shopName}</strong>.
+                    </>
+                  )}
                 </p>
               </div>
 
-              <form onSubmit={handleDealSubmit} className="space-y-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    {tr("Article souhaité", "Item you want")}
-                  </label>
-                  <select
-                    value={dealProductId}
-                    onChange={(e) => {
-                      const id = e.target.value;
-                      setDealProductId(id);
-                      const prod = catalogList.find((p) => p.id === id);
-                      if (prod) {
-                        setDealProposedPrice(String(Math.round(prod.priceMajor * 0.9)));
-                      }
-                    }}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
-                    required
-                  >
-                    {catalogList.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} {tr("— Prix catalogue :", "— Catalog price:")} {p.priceFormatted} ({p.stock} {tr("en stock)", "in stock)")}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {selectedDealProduct && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-slate-400">{tr("Offres rapides :", "Quick offers:")}</span>
-                    {[0.9, 0.85, 0.8].map((ratio) => {
-                      const suggested = Math.max(1, Math.round(selectedDealProduct.priceMajor * ratio));
-                      const pct = Math.round((1 - ratio) * 100);
+              {/* Official Seller-Defined Custom Deals */}
+              {activeCustomDeals.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-amber-200">
+                    {tr(`Deals définis par ${shopName}`, `Deals defined by ${shopName}`)}
+                  </div>
+                  <div className="space-y-2">
+                    {activeCustomDeals.map((d) => {
+                      const prod = catalogList.find((p) => p.id === d.productId);
+                      const isSelected =
+                        dealProductId === d.productId &&
+                        dealQuantity === d.quantity &&
+                        Number(dealProposedPrice) === d.dealPriceMajor;
                       return (
                         <button
-                          key={ratio}
+                          key={d.id}
                           type="button"
-                          onClick={() => setDealProposedPrice(String(suggested))}
+                          onClick={() => {
+                            setDealProductId(d.productId);
+                            setDealQuantity(d.quantity);
+                            setDealProposedPrice(String(d.dealPriceMajor));
+                            setDealSuccess(null);
+                            setDealError("");
+                          }}
+                          className={`w-full rounded-xl border p-3 text-left transition cursor-pointer flex items-center justify-between gap-2 ${
+                            isSelected
+                              ? "border-amber-400 bg-amber-500/20"
+                              : "border-slate-700 bg-slate-800/80 hover:border-amber-400/60"
+                          }`}
+                        >
+                          <div>
+                            <div className="text-xs font-bold text-white">{d.title}</div>
+                            <div className="text-[11px] text-slate-300">
+                              {d.quantity}× {prod?.name || tr("Article", "Item")} —{" "}
+                              <strong className="text-amber-300">
+                                {d.dealPriceMajor} {currency}
+                              </strong>
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950">
+                            {isSelected ? tr("Sélectionné ✓", "Selected ✓") : tr("Choisir", "Select")}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <form onSubmit={handleDealSubmit} className="space-y-3">
+                {allowBuyerPriceOffer && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                      {tr("Article souhaité", "Item you want")}
+                    </label>
+                    <select
+                      value={dealProductId}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        setDealProductId(id);
+                        const sellerDeal = activeCustomDeals.find((d) => d.productId === id);
+                        if (sellerDeal) {
+                          setDealQuantity(sellerDeal.quantity);
+                          setDealProposedPrice(String(sellerDeal.dealPriceMajor));
+                        } else {
+                          setDealProposedPrice("");
+                        }
+                      }}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                      required
+                    >
+                      {catalogList.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} {tr("— Prix catalogue :", "— Catalog price:")} {p.priceFormatted} ({p.stock} {tr("en stock)", "in stock)")}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {allowBuyerPriceOffer && selectedDealProduct && dealQuickDiscounts.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-slate-400">
+                      {tr(`Offres de ${shopName} :`, `${shopName} offers:`)}
+                    </span>
+                    {dealQuickDiscounts.map((pct) => {
+                      const ratio = Math.max(0.1, (100 - pct) / 100);
+                      const suggested = Math.max(1, Math.round(selectedDealProduct.priceMajor * ratio));
+                      return (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() => setDealProposedPrice(String(suggested * dealQuantity))}
                           className="rounded-lg border border-amber-400/40 bg-amber-500/15 hover:bg-amber-500/30 px-2.5 py-1 text-[11px] font-bold text-amber-200 cursor-pointer"
                         >
-                          -{pct}% ({suggested * dealQuantity})
+                          -{pct}% ({suggested * dealQuantity} {currency})
                         </button>
                       );
                     })}
@@ -723,14 +854,20 @@ export default function ShopAiAssistant({
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                      {tr("Votre prix total proposé", "Your total offered price")}
+                      {allowBuyerPriceOffer
+                        ? tr("Votre prix total proposé", "Your total offered price")
+                        : tr("Prix du deal sélectionné", "Selected deal price")}
                     </label>
                     <input
                       type="number"
                       min={1}
                       value={dealProposedPrice}
-                      onChange={(e) => setDealProposedPrice(e.target.value)}
-                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                      onChange={(e) => {
+                        if (allowBuyerPriceOffer) setDealProposedPrice(e.target.value);
+                      }}
+                      readOnly={!allowBuyerPriceOffer}
+                      placeholder={allowBuyerPriceOffer ? tr("Entrez votre offre", "Enter your offer") : ""}
+                      className={`w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none ${!allowBuyerPriceOffer ? "opacity-80" : ""}`}
                       required
                     />
                   </div>
@@ -743,8 +880,13 @@ export default function ShopAiAssistant({
                       min={1}
                       max={50}
                       value={dealQuantity}
-                      onChange={(e) => setDealQuantity(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                      onChange={(e) => {
+                        if (allowBuyerPriceOffer) {
+                          setDealQuantity(Math.max(1, parseInt(e.target.value, 10) || 1));
+                        }
+                      }}
+                      readOnly={!allowBuyerPriceOffer}
+                      className={`w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none ${!allowBuyerPriceOffer ? "opacity-80" : ""}`}
                     />
                   </div>
                 </div>

@@ -3,8 +3,12 @@
 import { useEffect, useState } from "react";
 import { formatStoredWhatsAppNumber } from "@/lib/whatsapp-number";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import ShopQrCard from "../ShopQrCard";
-import type { WhatsAppAssistantConfig as WaConfigType } from "@/lib/whatsapp-config";
+import type {
+  ShopCustomDeal,
+  WhatsAppAssistantConfig as WaConfigType,
+} from "@/lib/whatsapp-config";
 import type { SubsystemCheck } from "@/app/api/whatsapp/diagnostics/route";
 import { usePublicLang } from "@/components/PublicLanguageProvider";
 import Glyph from "@/components/Glyph";
@@ -12,21 +16,29 @@ import Glyph from "@/components/Glyph";
 export default function WhatsAppAssistantConfig({
   shopName,
   shopSlug,
+  currency = "XOF",
+  products = [],
   initialWhatsappNumber,
   initialPhoneNumberId,
   initialConfig,
   isCloudLive,
   isGeminiLive,
+  aiProvider = "gemini",
 }: {
   shopName: string;
   shopSlug: string;
+  currency?: string;
+  products?: { id: string; name: string; priceCents: number; stock: number }[];
   initialWhatsappNumber: string;
   initialPhoneNumberId: string;
   initialConfig: WaConfigType;
   isCloudLive: boolean;
   isGeminiLive: boolean;
+  aiProvider?: "ollama" | "gemini" | "anthropic" | "openai" | "none";
 }) {
   const { tr } = usePublicLang();
+  const isQwen = aiProvider === "ollama";
+  const aiBrand = isQwen ? "Qwen 3.5 (Ollama)" : "Google Gemini";
   const router = useRouter();
 
   const [whatsappNumber, setWhatsappNumber] = useState(formatStoredWhatsAppNumber(initialWhatsappNumber));
@@ -52,6 +64,70 @@ export default function WhatsAppAssistantConfig({
     initialConfig.whatsappVerifyToken || "japora-verify-token",
   );
   const [geminiApiKey, setGeminiApiKey] = useState(initialConfig.geminiApiKey);
+
+  // Seller-defined deals & negotiation rules (zero Japora-hardcoded discounts)
+  const [dealsEnabled, setDealsEnabled] = useState(initialConfig.dealsEnabled ?? true);
+  const [allowBuyerPriceOffer, setAllowBuyerPriceOffer] = useState(
+    initialConfig.allowBuyerPriceOffer ?? true,
+  );
+  const [quickDiscountsText, setQuickDiscountsText] = useState(
+    (initialConfig.dealQuickDiscounts || []).join(", "),
+  );
+  const [customDeals, setCustomDeals] = useState<ShopCustomDeal[]>(
+    initialConfig.customDeals || [],
+  );
+  const [newDealTitle, setNewDealTitle] = useState("");
+  const [newDealProductId, setNewDealProductId] = useState(products[0]?.id || "");
+  const [newDealQty, setNewDealQty] = useState(1);
+  const [newDealPrice, setNewDealPrice] = useState("");
+
+  function parseQuickDiscountsInput(text: string): number[] {
+    return [
+      ...new Set(
+        text
+          .split(/[,;\s]+/)
+          .map((s) => Math.round(Number(s.replace("%", "").trim())))
+          .filter((n) => Number.isFinite(n) && n >= 1 && n <= 80),
+      ),
+    ]
+      .sort((a, b) => a - b)
+      .slice(0, 4);
+  }
+
+  function handleAddCustomDeal() {
+    const pid = newDealProductId || products[0]?.id || "";
+    const priceNum = Number(newDealPrice);
+    if (!pid || !Number.isFinite(priceNum) || priceNum <= 0) return;
+    const prod = products.find((p) => p.id === pid);
+    const qty = Math.min(100, Math.max(1, Math.round(newDealQty) || 1));
+    const title =
+      newDealTitle.trim() ||
+      (qty > 1
+        ? `${qty}× ${prod?.name || "Deal"}`
+        : `${prod?.name || "Deal"} Special`);
+    const created: ShopCustomDeal = {
+      id: `deal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: title.slice(0, 80),
+      productId: pid,
+      quantity: qty,
+      dealPriceMajor: Math.round(priceNum * 100) / 100,
+      active: true,
+    };
+    setCustomDeals((prev) => [...prev, created].slice(0, 20));
+    setNewDealTitle("");
+    setNewDealQty(1);
+    setNewDealPrice("");
+  }
+
+  function toggleCustomDeal(id: string) {
+    setCustomDeals((prev) =>
+      prev.map((d) => (d.id === id ? { ...d, active: !d.active } : d)),
+    );
+  }
+
+  function removeCustomDeal(id: string) {
+    setCustomDeals((prev) => prev.filter((d) => d.id !== id));
+  }
 
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -156,6 +232,10 @@ export default function WhatsAppAssistantConfig({
             whatsappBusinessAccountId,
             whatsappVerifyToken,
             geminiApiKey,
+            dealsEnabled,
+            allowBuyerPriceOffer,
+            dealQuickDiscounts: parseQuickDiscountsInput(quickDiscountsText),
+            customDeals,
           },
         }),
       });
@@ -301,7 +381,7 @@ export default function WhatsAppAssistantConfig({
               }`}
             >
               <div className="font-bold flex items-center gap-1.5 text-sm">
-                <span>{tr("Test de l'IA Google Gemini", "Google Gemini AI test")}</span>
+                <span>{tr(`Test de l'IA ${aiBrand}`, `${aiBrand} AI test`)}</span>
               </div>
               {probeResult.geminiApi?.ok ? (
                 <p>
@@ -369,8 +449,8 @@ export default function WhatsAppAssistantConfig({
           <div>
             <h2 className="text-base font-bold text-arctic-900">
               {tr(
-                "Configuration de l'Assistant WhatsApp & IA Gemini",
-                "WhatsApp Assistant & Gemini AI Configuration",
+                `Configuration de l'Assistant WhatsApp & IA ${isQwen ? "Qwen 3.5" : "Gemini"}`,
+                `WhatsApp Assistant & ${isQwen ? "Qwen 3.5" : "Gemini"} AI Configuration`,
               )}
             </h2>
             <p className="text-xs text-arctic-600">
@@ -397,7 +477,11 @@ export default function WhatsAppAssistantConfig({
                 isGeminiLive ? "bg-arctic-200/70 text-arctic-800" : "bg-arctic-200 text-arctic-700"
               }`}
             >
-              {isGeminiLive ? tr("Gemini IA Actif", "Gemini AI Active") : tr("IA locale", "Local AI")}
+              {isQwen
+                ? tr("Qwen 3.5 Local Actif", "Qwen 3.5 Local Active")
+                : isGeminiLive
+                ? tr("Gemini IA Actif", "Gemini AI Active")
+                : tr("IA locale", "Local AI")}
             </span>
           </div>
         </div>
@@ -413,7 +497,10 @@ export default function WhatsAppAssistantConfig({
             />
             <div className="text-xs">
               <span className="font-bold text-arctic-900 block">
-                {tr("Activer l'Assistant IA Gemini", "Enable Gemini AI Assistant")}
+                {tr(
+                  `Activer l'Assistant IA ${isQwen ? "Qwen 3.5" : "Gemini"}`,
+                  `Enable ${isQwen ? "Qwen 3.5" : "Gemini"} AI Assistant`,
+                )}
               </span>
               <span className="text-arctic-600">
                 {tr(
@@ -478,8 +565,8 @@ export default function WhatsAppAssistantConfig({
             />
             <p className="mt-1 text-xs text-arctic-600">
               {tr(
-                "Affiché en haut du chat IA sur la boutique et dans les réponses Gemini.",
-                "Displayed at the top of the storefront AI chat and in Gemini replies.",
+                "Affiché en haut du chat sur votre boutique (ex. « Lizzy Scent Assistant »). La source IA n'est jamais révélée aux clients.",
+                "Displayed at the top of your storefront chat (e.g. “Lizzy Scent Assistant”). The underlying AI model is never revealed to customers.",
               )}
             </p>
           </div>
@@ -542,8 +629,8 @@ export default function WhatsAppAssistantConfig({
         <div>
           <label htmlFor="whatsappassistantconfig-5" className="label">
             {tr(
-              "Instructions personnalisées pour Gemini IA (horaires, livraison, conditions, promotions…)",
-              "Custom instructions for Gemini AI (hours, delivery, terms, promos…)",
+              "Instructions personnalisées pour votre Assistant (horaires, livraison, conditions, promotions…)",
+              "Custom instructions for your Assistant (hours, delivery, terms, promos…)",
             )}
           </label>
           <textarea id="whatsappassistantconfig-5"
@@ -557,10 +644,235 @@ export default function WhatsAppAssistantConfig({
           />
           <p className="mt-1 text-xs text-arctic-600">
             {tr(
-              "Gemini utilisera ces consignes en plus de votre catalogue de produits pour répondre aux clients sur le site et sur WhatsApp.",
-              "Gemini will use these instructions alongside your product catalog to answer customers on the website and WhatsApp.",
+              "Votre assistant utilisera ces consignes en plus de votre catalogue de produits pour répondre aux clients sur le site et sur WhatsApp.",
+              "Your assistant will use these instructions alongside your product catalog to answer customers on the website and WhatsApp.",
             )}
           </p>
+        </div>
+
+        {/* Section Deals & Offres définis par le propriétaire de la boutique */}
+        <div id="shop-deals" className="rounded-xl border border-amber-500/35 bg-amber-50/40 dark:bg-arctic-100/40 p-4 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-arctic-900 flex items-center gap-2">
+                <Glyph name="sparkle" size={17} />{" "}
+                {tr(
+                  "Deals & Négociation définis par votre boutique",
+                  "Deals & Negotiation Defined by Your Shop",
+                )}
+              </h3>
+              <p className="mt-0.5 text-xs text-arctic-600">
+                {tr(
+                  "Vous seul définissez vos offres et règles de négociation — Japora n'impose aucune remise automatique sur vos articles.",
+                  "Only you define your shop's deals and negotiation rules — Japora never imposes preset discounts on your products.",
+                )}
+              </p>
+            </div>
+            <Link href="/dashboard/products" className="text-xs font-bold text-brand-dark hover:underline">
+              {tr("Prix minimums par produit →", "Per-product minimum prices →")}
+            </Link>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="flex items-start gap-2.5 rounded-xl border border-arctic-300/60 bg-white/80 p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={dealsEnabled}
+                onChange={(e) => setDealsEnabled(e.target.checked)}
+                className="mt-0.5 h-5 w-5 shrink-0 rounded-shape-xs border-arctic-400 text-brand focus:ring-brand"
+              />
+              <div className="text-xs">
+                <span className="font-bold text-arctic-900 block">
+                  {tr("Activer les Deals sur ma boutique", "Enable Deals on my shop")}
+                </span>
+                <span className="text-arctic-600">
+                  {tr(
+                    "Si désactivé, vos prix sont strictement fixes (l'onglet et les boutons « Deal » sont masqués).",
+                    "When off, your prices are strictly fixed (the Deal tab and deal buttons are hidden).",
+                  )}
+                </span>
+              </div>
+            </label>
+
+            <label className={`flex items-start gap-2.5 rounded-xl border border-arctic-300/60 bg-white/80 p-3 cursor-pointer ${!dealsEnabled ? "opacity-50 pointer-events-none" : ""}`}>
+              <input
+                type="checkbox"
+                checked={allowBuyerPriceOffer}
+                onChange={(e) => setAllowBuyerPriceOffer(e.target.checked)}
+                disabled={!dealsEnabled}
+                className="mt-0.5 h-5 w-5 shrink-0 rounded-shape-xs border-arctic-400 text-brand focus:ring-brand"
+              />
+              <div className="text-xs">
+                <span className="font-bold text-arctic-900 block">
+                  {tr("Autoriser les clients à proposer un prix libre", "Allow customers to propose a custom price")}
+                </span>
+                <span className="text-arctic-600">
+                  {tr(
+                    "Si désactivé, les clients peuvent uniquement choisir parmi vos offres spéciales ci-dessous.",
+                    "When off, customers can only claim the custom deals you define below.",
+                  )}
+                </span>
+              </div>
+            </label>
+          </div>
+
+          {dealsEnabled && (
+            <>
+              {allowBuyerPriceOffer && (
+                <div>
+                  <label htmlFor="shop-quick-discounts" className="label text-xs">
+                    {tr(
+                      "Boutons de remise rapide proposés aux clients en % (facultatif)",
+                      "Quick-offer discount % buttons shown to customers (optional)",
+                    )}
+                  </label>
+                  <input
+                    id="shop-quick-discounts"
+                    className="input text-xs"
+                    placeholder={tr(
+                      "Laissez vide pour aucun bouton %, ou ex : 5, 10",
+                      "Leave empty for no % buttons, or e.g. 5, 10",
+                    )}
+                    value={quickDiscountsText}
+                    onChange={(e) => setQuickDiscountsText(e.target.value)}
+                  />
+                  <p className="mt-1 text-[11px] text-arctic-600">
+                    {tr(
+                      "Vide par défaut : aucun pourcentage n'est suggéré si vous ne le définissez pas vous-même.",
+                      "Empty by default: no discount percentages are suggested unless you define them here.",
+                    )}
+                  </p>
+                </div>
+              )}
+
+              {/* Custom Named Product / Bundle Deals */}
+              <div className="space-y-2.5 rounded-xl border border-arctic-300/60 bg-white/85 p-3.5">
+                <div className="text-xs font-bold text-arctic-900">
+                  {tr(
+                    "Vos offres & packs personnalisés (ex. Pack 2 parfums, Promo week-end)",
+                    "Your custom product & bundle deals (e.g. 2-Bottle Pack, Weekend Promo)",
+                  )}
+                </div>
+
+                {products.length === 0 ? (
+                  <p className="text-xs text-arctic-600">
+                    {tr(
+                      "Ajoutez d'abord un produit actif dans Produits pour créer un deal personnalisé.",
+                      "Add an active product in Products first to create a custom deal.",
+                    )}
+                  </p>
+                ) : (
+                  <div className="grid gap-2 sm:grid-cols-12 items-end">
+                    <div className="sm:col-span-4">
+                      <label htmlFor="new-deal-product" className="label text-[11px]">
+                        {tr("Produit", "Product")}
+                      </label>
+                      <select
+                        id="new-deal-product"
+                        value={newDealProductId}
+                        onChange={(e) => setNewDealProductId(e.target.value)}
+                        className="input text-xs"
+                      >
+                        {products.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({Math.round(p.priceCents / 100)} {currency})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label htmlFor="new-deal-title" className="label text-[11px]">
+                        {tr("Nom du deal", "Deal title")}
+                      </label>
+                      <input
+                        id="new-deal-title"
+                        className="input text-xs"
+                        placeholder={tr("Ex: Pack 2 flacons", "e.g. 2-Bottle Pack")}
+                        value={newDealTitle}
+                        onChange={(e) => setNewDealTitle(e.target.value)}
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label htmlFor="new-deal-qty" className="label text-[11px]">
+                        {tr("Qté", "Qty")}
+                      </label>
+                      <input
+                        id="new-deal-qty"
+                        type="number"
+                        min={1}
+                        max={100}
+                        className="input text-xs"
+                        value={newDealQty}
+                        onChange={(e) => setNewDealQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label htmlFor="new-deal-price" className="label text-[11px]">
+                        {tr("Prix deal", "Deal price")} ({currency})
+                      </label>
+                      <input
+                        id="new-deal-price"
+                        type="number"
+                        min={1}
+                        className="input text-xs"
+                        placeholder="15000"
+                        value={newDealPrice}
+                        onChange={(e) => setNewDealPrice(e.target.value)}
+                      />
+                    </div>
+                    <div className="sm:col-span-1">
+                      <button
+                        type="button"
+                        onClick={handleAddCustomDeal}
+                        disabled={!newDealPrice || Number(newDealPrice) <= 0}
+                        className="btn-primary btn-sm w-full justify-center"
+                        aria-label={tr("Ajouter ce deal", "Add this deal")}
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {customDeals.length > 0 && (
+                  <ul className="divide-y divide-arctic-200/70 pt-2 text-xs">
+                    {customDeals.map((d) => {
+                      const prod = products.find((p) => p.id === d.productId);
+                      return (
+                        <li key={d.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                          <div>
+                            <span className="font-bold text-arctic-900">{d.title}</span>{" "}
+                            <span className="text-arctic-600">
+                              — {d.quantity}× {prod?.name || tr("Produit", "Product")} {tr("à", "for")}{" "}
+                              <strong className="text-arctic-900">
+                                {d.dealPriceMajor} {currency}
+                              </strong>
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleCustomDeal(d.id)}
+                              className="btn-ghost btn-sm text-[11px]"
+                            >
+                              {d.active ? tr("Actif ✓", "Active ✓") : tr("En pause", "Paused")}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeCustomDeal(d.id)}
+                              className="text-[11px] font-bold text-aurora-error-text hover:underline"
+                            >
+                              {tr("Supprimer", "Remove")}
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            </>
+          )}
         </div>
 
         {/* Section Identifiants Meta WhatsApp Cloud API & Clé Gemini */}

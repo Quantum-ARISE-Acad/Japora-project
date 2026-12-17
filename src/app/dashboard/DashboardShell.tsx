@@ -8,6 +8,7 @@ import { useClerk } from "@clerk/nextjs";
 import { isClerkConfigured } from "@/components/auth/ClerkAuthProvider";
 import ThemeToggle from "@/components/ThemeToggle";
 import { LanguageSwitcher, usePublicLang } from "@/components/PublicLanguageProvider";
+import ReturnButton from "@/components/ReturnButton";
 
 /**
  * Lumière dashboard shell — the "orchestrator".
@@ -33,6 +34,7 @@ const NAV: Group[] = [
     items: [
       { href: "/dashboard/orders", label: "Orders", icon: "orders" },
       { href: "/dashboard/products", label: "Products", icon: "products" },
+      { href: "/dashboard/deals", label: "Deals", icon: "coins" },
       { href: "/dashboard/collections", label: "Collections", icon: "products" },
       { href: "/dashboard/customers", label: "Customers", icon: "customers" },
     ],
@@ -89,6 +91,7 @@ export default function DashboardShell({
               Overview: "Vue d’ensemble",
               Orders: "Commandes",
               Products: "Produits",
+              Deals: "Deals & Offres",
               Collections: "Collections",
               Customers: "Clients",
               Receivables: "Créances",
@@ -250,6 +253,8 @@ export default function DashboardShell({
           >
             <Icon name="menu" />
           </button>
+
+          <ReturnButton fallbackHref="/dashboard" isRoot={pathname === "/dashboard"} />
 
           <div className="min-w-0 flex-1">
             <div className="truncate font-display text-[18px] font-semibold leading-tight text-arctic-900">

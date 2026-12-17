@@ -12,7 +12,8 @@ import {
   recordVendorDiagnostic,
 } from "@/lib/whatsapp";
 import { callGeminiWithDiagnostics } from "@/lib/llm";
-import { getServerTr } from "@/lib/public-locale";
+import { checkOllamaHealth, getOllamaConfig, isOllamaEnabled } from "@/lib/ollama";
+import { getPublicLocale, getServerTr } from "@/lib/public-locale";
 
 export type SubsystemCheck = {
   id: "webhook" | "whatsapp_meta" | "gemini_ai" | "routing";
@@ -191,6 +192,28 @@ export async function GET() {
         "Tick “Enable Gemini AI Assistant” below for open-ended AI replies.",
       ),
     });
+  } else if (isOllamaEnabled()) {
+    const ollamaCfg = getOllamaConfig();
+    if (lastGeminiAlert && lastGeminiAlert.severity !== "ok" && (lastGeminiAlert.details || "").includes("Ollama")) {
+      checks.push({
+        id: "gemini_ai",
+        label: tr("4. Intelligence artificielle locale (Ollama / Qwen)", "4. Local AI (Ollama / Qwen)"),
+        status: "warning",
+        summary: tr(lastGeminiAlert.title, lastGeminiAlert.titleEn || lastGeminiAlert.title),
+        details: tr(lastGeminiAlert.message, lastGeminiAlert.messageEn || lastGeminiAlert.message),
+        fixHint: lastGeminiAlert.fixHint && tr(lastGeminiAlert.fixHint, lastGeminiAlert.fixHintEn || lastGeminiAlert.fixHint),
+      });
+    } else {
+      checks.push({
+        id: "gemini_ai",
+        label: tr("4. Intelligence artificielle locale (Ollama / Qwen)", "4. Local AI (Ollama / Qwen)"),
+        status: "ok",
+        summary: tr(
+          `IA locale Ollama active (${ollamaCfg.model}, mode réflexion désactivé) sur ${ollamaCfg.baseUrl}.`,
+          `Local Ollama AI active (${ollamaCfg.model}, thinking mode disabled) at ${ollamaCfg.baseUrl}.`,
+        ),
+      });
+    }
   } else if (!geminiKey) {
     checks.push({
       id: "gemini_ai",
@@ -379,8 +402,38 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // 2. Live probe of Google Gemini API
-  if (!geminiKeyToTest) {
+  let activeLocale: "fr" | "en" = "fr";
+  try {
+    activeLocale = await getPublicLocale();
+  } catch {
+    activeLocale = vendor.language === "en" ? "en" : "fr";
+  }
+
+  // 2. Live probe of Local Ollama (Qwen) or Google Gemini API
+  const hasExplicitGeminiOverride = typeof body.geminiApiKey === "string" && body.geminiApiKey.trim().length > 0;
+  if (isOllamaEnabled() && !hasExplicitGeminiOverride) {
+    const oProbe = await checkOllamaHealth(vendor.shopName, activeLocale);
+    if (oProbe.ok) {
+      results.geminiApi = {
+        ok: true,
+        modelUsed: `${oProbe.modelUsed} (Ollama local, think=false)`,
+        sampleReply: oProbe.sampleReply,
+      };
+    } else {
+      const explained = explainWhatsAppOrAiError(oProbe.error || "Ollama error", "gemini_ai");
+      results.geminiApi = {
+        ok: false,
+        error: `${pick(explained).title} — ${pick(explained).message}`,
+        fixHint: pick(explained).fixHint,
+      };
+      await recordVendorDiagnostic(vendor.id, {
+        stage: "gemini_ai",
+        severity: "warning",
+        ...explained,
+        details: oProbe.error,
+      });
+    }
+  } else if (!geminiKeyToTest) {
     results.geminiApi = {
       ok: false,
       error: tr("Aucune clé API Gemini renseignée.", "No Gemini API key entered."),
@@ -391,8 +444,14 @@ export async function POST(req: NextRequest) {
     };
   } else {
     const gProbe = await callGeminiWithDiagnostics(
-      `Tu es l'assistant IA de ${vendor.shopName}. Réponds en une phrase courte.`,
-      "Dis bonjour pour confirmer que tu fonctionnes.",
+      tr(
+        `Tu es l'assistant IA de ${vendor.shopName}. Réponds en une phrase courte en français.`,
+        `You are the AI assistant for ${vendor.shopName}. Reply in one short sentence in English.`,
+      ),
+      tr(
+        "Dis bonjour pour confirmer que tu fonctionnes.",
+        "Say hello to confirm you are working.",
+      ),
       geminiKeyToTest,
     );
     if (gProbe.text) {

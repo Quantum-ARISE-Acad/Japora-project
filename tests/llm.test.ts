@@ -40,10 +40,16 @@ describe("llm grounding helpers", () => {
     const hadO = process.env.OPENAI_API_KEY;
     const hadG = process.env.GEMINI_API_KEY;
     const hadGN = process.env.NEXT_PUBLIC_GEMINI_API_KEY;
+    const hadProvider = process.env.JAPORA_AI_PROVIDER;
+    const hadOllamaModel = process.env.OLLAMA_MODEL;
+    const hadOllamaUrl = process.env.OLLAMA_BASE_URL;
     delete process.env.ANTHROPIC_API_KEY;
     delete process.env.OPENAI_API_KEY;
     delete process.env.GEMINI_API_KEY;
     delete process.env.NEXT_PUBLIC_GEMINI_API_KEY;
+    delete process.env.JAPORA_AI_PROVIDER;
+    delete process.env.OLLAMA_MODEL;
+    delete process.env.OLLAMA_BASE_URL;
 
     assert.equal(isLlmConfigured(), false);
     assert.equal(llmProviderName(), "none");
@@ -65,5 +71,11 @@ describe("llm grounding helpers", () => {
     else process.env.GEMINI_API_KEY = hadG;
     if (hadGN === undefined) delete process.env.NEXT_PUBLIC_GEMINI_API_KEY;
     else process.env.NEXT_PUBLIC_GEMINI_API_KEY = hadGN;
+    if (hadProvider === undefined) delete process.env.JAPORA_AI_PROVIDER;
+    else process.env.JAPORA_AI_PROVIDER = hadProvider;
+    if (hadOllamaModel === undefined) delete process.env.OLLAMA_MODEL;
+    else process.env.OLLAMA_MODEL = hadOllamaModel;
+    if (hadOllamaUrl === undefined) delete process.env.OLLAMA_BASE_URL;
+    else process.env.OLLAMA_BASE_URL = hadOllamaUrl;
   });
 });

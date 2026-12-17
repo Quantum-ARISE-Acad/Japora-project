@@ -1,4 +1,5 @@
 import Link from "next/link";
+import ReturnButton from "@/components/ReturnButton";
 import { prisma } from "@/lib/db";
 import { hashToken } from "@/lib/token";
 import { logger } from "@/lib/logger";
@@ -41,6 +42,9 @@ export default async function VerifyEmailPage({ params }: Params) {
   return (
     <div className="flex min-h-screen items-center justify-center px-4">
       <div className="w-full max-w-sm a-fade-in">
+        <div className="mb-4">
+          <ReturnButton fallbackHref="/login" />
+        </div>
         <Link href="/" className="group mb-8 flex items-center justify-center gap-2.5">
           <span className="grid h-10 w-10 place-items-center rounded-shape-md bg-arctic-800 text-lg font-black text-arctic-50 transition-transform duration-short ease-spring group-hover:rotate-6 group-hover:scale-105">J</span>
           <span className="a-title-md tracking-[-0.01em] text-arctic-900">Japora</span>

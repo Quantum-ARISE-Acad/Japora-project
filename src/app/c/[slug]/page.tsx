@@ -65,6 +65,10 @@ export default async function CatalogPage({ params, searchParams }: Params) {
         welcomeMessage: waAssistant.welcomeMessage,
         whatsappPrefillMessage: waAssistant.whatsappPrefillMessage,
         showQrOnShop: waAssistant.showQrOnShop,
+        dealsEnabled: waAssistant.dealsEnabled,
+        allowBuyerPriceOffer: waAssistant.allowBuyerPriceOffer,
+        dealQuickDiscounts: waAssistant.dealQuickDiscounts,
+        customDeals: (waAssistant.customDeals || []).filter((d) => d.active),
       }}
       collections={collections.map((c) => ({
         id: c.id,

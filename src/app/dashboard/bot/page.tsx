@@ -32,6 +32,12 @@ export default async function BotPage() {
   });
 
   const handoffs = await listOpenHandoffs(vendor.id);
+  const activeProducts = await prisma.product.findMany({
+    where: { vendorId: vendor.id, isActive: true },
+    orderBy: [{ stock: "desc" }, { createdAt: "desc" }],
+    take: 100,
+    select: { id: true, name: true, priceCents: true, stock: true },
+  });
   const waiting: WaitingCustomer[] = await Promise.all(
     handoffs.map(async (h) => {
       const messages = await prisma.whatsAppMessage.findMany({
@@ -55,6 +61,7 @@ export default async function BotPage() {
   const cloudLive = isLiveMode(vendor);
   const llmActive = isLlmConfigured(waConfig.geminiApiKey);
   const providerName = llmProviderName(waConfig.geminiApiKey);
+  const aiTitle = providerName === "ollama" ? "Qwen 3.5 (Ollama)" : "Gemini";
 
   return (
     <div className="space-y-6">
@@ -62,8 +69,8 @@ export default async function BotPage() {
         <div>
           <h1 className="a-headline-md text-arctic-900">
             {tr(
-              "Assistant WhatsApp Cloud API & IA Gemini",
-              "WhatsApp Cloud API & Gemini AI Assistant",
+              `Assistant WhatsApp Cloud API & IA ${aiTitle}`,
+              `WhatsApp Cloud API & ${aiTitle} AI Assistant`,
             )}
           </h1>
           <p className="text-sm text-arctic-600">
@@ -130,11 +137,14 @@ export default async function BotPage() {
       <WhatsAppAssistantConfig
         shopName={vendor.shopName}
         shopSlug={vendor.shopSlug}
+        currency={vendor.currency}
+        products={activeProducts}
         initialWhatsappNumber={vendor.whatsappNumber}
         initialPhoneNumberId={vendor.whatsappPhoneNumberId || ""}
         initialConfig={waConfig}
         isCloudLive={cloudLive}
         isGeminiLive={llmActive}
+        aiProvider={providerName}
       />
 
       {/* Console en direct WhatsApp Cloud API & Assistant IA */}
@@ -142,8 +152,8 @@ export default async function BotPage() {
         <h2 className="text-base font-bold text-arctic-900 mb-2">
           <Glyph name="chat" size={14} />{" "}
           {tr(
-            "Console Live WhatsApp Cloud API & Assistant IA Gemini",
-            "Live WhatsApp Cloud API & Gemini AI Console",
+            `Console Live WhatsApp Cloud API & Assistant IA ${aiTitle}`,
+            `Live WhatsApp Cloud API & ${aiTitle} AI Console`,
           )}
         </h2>
         <p className="text-xs text-arctic-600 mb-3">

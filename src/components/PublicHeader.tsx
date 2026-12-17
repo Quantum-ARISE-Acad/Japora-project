@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import ThemeToggle from "@/components/ThemeToggle";
 import { LanguageSwitcher, usePublicLang } from "@/components/PublicLanguageProvider";
+import ReturnButton from "@/components/ReturnButton";
 
 type PublicHeaderProps = {
   isAuthenticated?: boolean;
@@ -41,6 +42,18 @@ export default function PublicHeader({ isAuthenticated = false, shopSlug }: Publ
     setMobileMenuOpen(false);
   }, [pathname]);
 
+  const isHome = !pathname || pathname === "/";
+  const returnFallbackHref = (() => {
+    if (!pathname || pathname === "/") return "/";
+    if (/^\/marketplace\/[^/]+\/[^/]+/.test(pathname)) {
+      return pathname.replace(/\/[^/]+\/?$/, "");
+    }
+    if (pathname.startsWith("/marketplace/") || pathname.startsWith("/shop/")) {
+      return "/marketplace";
+    }
+    return "/";
+  })();
+
   return (
     <header
       className={`sticky top-0 z-40 border-b transition-all duration-medium ease-emphasized ${
@@ -50,8 +63,9 @@ export default function PublicHeader({ isAuthenticated = false, shopSlug }: Publ
       }`}
     >
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3">
-        {/* Brand Logo */}
-        <div className="flex items-center gap-3">
+        {/* Back / Forward Navigation + Brand Logo */}
+        <div className="flex items-center gap-2.5 sm:gap-3">
+          <ReturnButton fallbackHref={returnFallbackHref} isRoot={isHome} />
           <Link href="/" className="group flex items-center gap-2.5">
             <span
               aria-hidden

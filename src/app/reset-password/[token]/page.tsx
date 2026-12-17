@@ -4,6 +4,7 @@ import { useState, use } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { usePublicLang } from "@/components/PublicLanguageProvider";
+import ReturnButton from "@/components/ReturnButton";
 
 export default function ResetPasswordPage({
   params,
@@ -45,6 +46,9 @@ export default function ResetPasswordPage({
   return (
     <div className="flex min-h-screen items-center justify-center px-4">
       <div className="w-full max-w-sm a-fade-in">
+        <div className="mb-4">
+          <ReturnButton fallbackHref="/login" labelFr="Retour à la connexion" labelEn="Back to sign in" />
+        </div>
         <Link href="/" className="group mb-8 flex items-center justify-center gap-2.5">
           <span className="grid h-10 w-10 place-items-center rounded-shape-md bg-arctic-800 text-lg font-black text-arctic-50 transition-transform duration-short ease-spring group-hover:rotate-6 group-hover:scale-105">J</span>
           <span className="a-title-md tracking-[-0.01em] text-arctic-900">Japora</span>

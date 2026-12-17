@@ -5,6 +5,7 @@ import Link from "next/link";
 import { formatMoney } from "@/lib/utils";
 import VerifiedBadge from "@/components/VerifiedBadge";
 import { usePublicLang } from "@/components/PublicLanguageProvider";
+import ReturnButton from "@/components/ReturnButton";
 
 interface PaymentLinkClientProps {
   id: string;
@@ -75,6 +76,13 @@ export default function PaymentLinkClient({
   return (
     <div className="min-h-screen bg-gradient-to-b from-slate-50 to-slate-100 dark:from-slate-950 dark:to-slate-900 flex flex-col justify-between p-4 sm:p-6">
       <div className="mx-auto w-full max-w-md my-auto">
+        <div className="mb-4">
+          <ReturnButton
+            fallbackHref={`/c/${vendor.shopSlug}`}
+            labelFr={`Retour à ${vendor.shopName}`}
+            labelEn={`Back to ${vendor.shopName}`}
+          />
+        </div>
         {/* Brand Card */}
         <div className="overflow-hidden rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl shadow-slate-200/50 dark:shadow-none">
           {/* Header Banner */}
